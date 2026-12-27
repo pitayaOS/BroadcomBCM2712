@@ -1,6 +1,6 @@
 //
-//  BCM2712Clocks.cpp
-//  BCM2712Clocks
+//  BroadcomBCM2712Clocks.cpp
+//  BroadcomBCM2712Clocks
 //
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
@@ -9,16 +9,16 @@
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
-#include "BCM2712Clocks.hpp"
+#include "BroadcomBCM2712Clocks.hpp"
 
 using Clocks::Outcome;
 
 #define super IOService
-OSDefineMetaClassAndStructors(BCM2712Clocks, IOService)
+OSDefineMetaClassAndStructors(BroadcomBCM2712Clocks, IOService)
 
 // MARK: - The firmware
 
-Outcome BCM2712Clocks::Firmware::ask(uint32_t tag, uint32_t *words, uint32_t count)
+Outcome BroadcomBCM2712Clocks::Firmware::ask(uint32_t tag, uint32_t *words, uint32_t count)
 {
     // Nobody waits for a function of that name: IOKit would do so for ever
     const IOReturn result = provider->callPlatformFunction(function.get(), false, reinterpret_cast<void *>(static_cast<uintptr_t>(tag)), words,
@@ -28,24 +28,24 @@ Outcome BCM2712Clocks::Firmware::ask(uint32_t tag, uint32_t *words, uint32_t cou
 }
 
 /// Goes on while the machine sleeps
-uint64_t BCM2712Clocks::Firmware::microseconds()
+uint64_t BroadcomBCM2712Clocks::Firmware::microseconds()
 {
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_continuous_time(), &ns);
     return ns / NSEC_PER_USEC;
 }
 
-void BCM2712Clocks::Firmware::sleep(uint64_t microseconds)
+void BroadcomBCM2712Clocks::Firmware::sleep(uint64_t microseconds)
 {
     IOSleep(static_cast<unsigned int>((microseconds + 999) / 1000));
 }
 
-void BCM2712Clocks::Firmware::log(const char *text)
+void BroadcomBCM2712Clocks::Firmware::log(const char *text)
 {
-    IOLog("BCM2712Clocks: %s\n", text);
+    IOLog("BroadcomBCM2712Clocks: %s\n", text);
 }
 
-void BCM2712Clocks::Firmware::detail(const char *text) const
+void BroadcomBCM2712Clocks::Firmware::detail(const char *text) const
 {
     if (logsAll) {
         log(text);
@@ -55,7 +55,7 @@ void BCM2712Clocks::Firmware::detail(const char *text) const
 // MARK: - The service
 
 /// Asks the firmware nothing: that is done by the timer's thread, with the importance of an app's, as waiting for the firmware occupies a processor
-bool BCM2712Clocks::start(IOService *provider)
+bool BroadcomBCM2712Clocks::start(IOService *provider)
 {
     if (!super::start(provider)) {
         return false;
@@ -71,7 +71,7 @@ bool BCM2712Clocks::start(IOService *provider)
         _keeper->firmware.logsAll = all != 0;
     }
     _work.reset(IOWorkLoop::workLoop(), OSNoRetain);
-    _timer.reset(IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityUser, this, [](OSObject *me, IOTimerEventSource *) { static_cast<BCM2712Clocks *>(me)->look(); }), OSNoRetain);
+    _timer.reset(IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityUser, this, [](OSObject *me, IOTimerEventSource *) { static_cast<BroadcomBCM2712Clocks *>(me)->look(); }), OSNoRetain);
     if (_timer && (!_work || _work->addEventSource(_timer.get()) != kIOReturnSuccess)) {
         _timer.reset();
     }
@@ -89,7 +89,7 @@ bool BCM2712Clocks::start(IOService *provider)
 
 /// Waits for the question that is with the firmware, then gives the clocks back. Some milliseconds; 5 s with a firmware that takes almost a second for each question. Not called when macOS restarts or
 /// switches off
-void BCM2712Clocks::stop(IOService *provider)
+void BroadcomBCM2712Clocks::stop(IOService *provider)
 {
     if (_keeper != nullptr) {
         __atomic_store_n(&_keeper->firmware.ends, true, __ATOMIC_RELEASE);
@@ -109,7 +109,7 @@ void BCM2712Clocks::stop(IOService *provider)
     super::stop(provider);
 }
 
-void BCM2712Clocks::free()
+void BroadcomBCM2712Clocks::free()
 {
     if (_keeper != nullptr) {
         _keeper->~Keeper();
@@ -118,7 +118,7 @@ void BCM2712Clocks::free()
     super::free();
 }
 
-void BCM2712Clocks::look()
+void BroadcomBCM2712Clocks::look()
 {
     const uint64_t pause = _keeper->look();
     show();
@@ -128,7 +128,7 @@ void BCM2712Clocks::look()
 }
 
 /// Only numbers that say nothing about which board this is
-void BCM2712Clocks::show()
+void BroadcomBCM2712Clocks::show()
 {
     const Clocks::Shown &shown = _keeper->shown;
     const Clocks::Clock &arm = _keeper->arm(), &core = _keeper->core();

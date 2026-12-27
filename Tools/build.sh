@@ -10,7 +10,7 @@ what=(-configuration "${CONFIGURATION:-Release}" build); name=build
 [ $# -gt 0 ] || set -- all
 r=0
 for driver in "$@"; do
-    case "$driver" in all) scheme="All BCM2712 Drivers";; Clocks|Mailbox) scheme="BCM2712$driver";; GPIO|NVMe|PCIe|UART) scheme="BroadcomBCM2712$driver";; *) sed -n 4,6p "$0"; exit 2;; esac
+    case "$driver" in all) scheme="All BCM2712 Drivers";; Clocks|GPIO|Mailbox|NVMe|PCIe|UART) scheme="BroadcomBCM2712$driver";; *) sed -n 4,6p "$0"; exit 2;; esac
     log="build/$name-$driver.log"
     xcodebuild -project BroadcomBCM2712.xcodeproj -scheme "$scheme" -derivedDataPath build/xcode "${what[@]}" > "$log" 2>&1 || r=$?
     grep -E '(error|warning): |^error|(BUILD|TEST) (SUCC|FAIL)|instructions, none|vtable slots|^Test Case.*failed|Executed ' "$log" | grep -v 'libkmod.a' | sort -u | cut -c1-300

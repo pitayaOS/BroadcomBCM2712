@@ -2,7 +2,7 @@
 
 macOS drivers (IOKit kernel extensions, C++) for what is in the BCM2712, the Raspberry Pi 5's processor.
 
-**This is a first version.** What is here runs on Raspberry Pis every day, but for one new file in `BroadcomBCM2712GPIO` and the script that makes a kernel collection, see their pages. It is not finished, and it was written for a few boards. Each driver's page says what works and what nobody has tried.
+**This is a first version.** What is here runs on Raspberry Pis every day, but for the script that makes a kernel collection, see its page. It is not finished, and it was written for a few boards. Each driver's page says what works and what nobody has tried.
 
 **Two dangers:**
 
@@ -16,8 +16,8 @@ macOS drivers (IOKit kernel extensions, C++) for what is in the BCM2712, the Ras
 | `NVMeStubs` | Nothing: it stands in for five functions that Apple's NVMe family links to and the Pi's kernel does not have | [KernelCollection](Documents/KernelCollection.md) |
 | `BroadcomBCM2712GPIO` | The pins and power lines of the Wi-Fi and Bluetooth chip, for the drivers of both | [BroadcomBCM2712GPIO](Documents/BroadcomBCM2712GPIO.md) |
 | `BroadcomBCM2712UART` | The serial port to the Bluetooth chip | [BroadcomBCM2712UART](Documents/BroadcomBCM2712UART.md) |
-| `BCM2712Mailbox` | Lets apps read the board's state from its firmware: temperature, throttling, clocks, voltages | [BCM2712Mailbox](Documents/BCM2712Mailbox.md) |
-| `BCM2712Clocks` | Shows the processor's clocks, and with a boot argument keeps it at its full one | [BCM2712Clocks](Documents/BCM2712Clocks.md) |
+| `BroadcomBCM2712Mailbox` | Lets apps read the board's state from its firmware: temperature, throttling, clocks, voltages | [BroadcomBCM2712Mailbox](Documents/BroadcomBCM2712Mailbox.md) |
+| `BroadcomBCM2712Clocks` | Shows the processor's clocks, and with a boot argument keeps it at its full one | [BroadcomBCM2712Clocks](Documents/BroadcomBCM2712Clocks.md) |
 
 BroadcomBCM2712NVMe needs BroadcomBCM2712PCIe and NVMeStubs, and BroadcomBCM2712UART needs BroadcomBCM2712GPIO once it is opened. No kext links to another. BroadcomBCM2712NVMe takes every NVMe drive by its PCI class; each of the others matches on its node's `compatible`. What one needs from another it asks that one for.
 
@@ -36,15 +36,15 @@ BroadcomBCM2712NVMe needs BroadcomBCM2712PCIe and NVMeStubs, and BroadcomBCM2712
 
 - A Raspberry Pi 5 that already starts macOS 26.5 (25F71). The PCI Express and NVMe drivers are built on classes of Apple's as they are in this one version, and do not check it themselves: do not update macOS on the Pi.
 - The [XNU kernel for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), and with it a loader that starts it, and a [device tree](https://github.com/pitayaOS/DeviceTrees). **The loader is not public yet**, and without it nothing here can run on a Pi. What the drivers want from the kernel beyond Apple's own is on their pages. The kexts are built for arm64e, as Apple's are, and have instructions for pointer authentication that the Pi's processor lacks: that kernel replaces them.
-- The kexts in that system's kernel collection, and in its device tree the nodes from `DeviceTree/`. The node `firmware`, for BCM2712Mailbox and BCM2712Clocks, is in `raspberrypi/bcm2712.dtsi` of [pitayaOS/DeviceTrees](https://github.com/pitayaOS/DeviceTrees).
+- The kexts in that system's kernel collection, and in its device tree the nodes from `DeviceTree/`. The node `firmware`, for BroadcomBCM2712Mailbox and BroadcomBCM2712Clocks, is in `raspberrypi/bcm2712.dtsi` of [pitayaOS/DeviceTrees](https://github.com/pitayaOS/DeviceTrees).
 - To build: a Mac with an Xcode that opens a `project.xcproj`; built here with Xcode 27.3 on macOS 27.2, which is also the oldest that the unit tests are set to. The kexts are set to 26.6 as the oldest; in a kernel collection macOS 26.5 takes them all the same, and that is how they run.
 
 ## Bringing them onto a Pi
 
 `Tools/collection.sh` makes a kernel collection with these drivers, see [KernelCollection](Documents/KernelCollection.md). This is not yet a guide for a first installation: a whole macOS needs many more of Apple's kexts, and how the collection is handed over depends on your loader. The kexts' identifiers are `io.xcr.` and the kext's name. Go one step at a time, with a start after each:
 
-1. `BCM2712Mailbox`, which only reads.
-2. `BCM2712Clocks`, first without its boot argument.
+1. `BroadcomBCM2712Mailbox`, which only reads.
+2. `BroadcomBCM2712Clocks`, first without its boot argument.
 3. `BroadcomBCM2712GPIO`, with the right `pin-layout`, then `BroadcomBCM2712UART`.
 4. `BroadcomBCM2712PCIe` **and** `BroadcomBCM2712NVMe` together, first with `look-only` in the node, on a macOS that starts from somewhere else; then without it, with a drive that holds nothing you need.
 
@@ -52,7 +52,7 @@ BroadcomBCM2712NVMe needs BroadcomBCM2712PCIe and NVMeStubs, and BroadcomBCM2712
 
 | Folder | What |
 |---|---|
-| `BroadcomBCM2712*/`, `BCM2712*/`, `NVMeStubs/` | One folder for each kext, with its `Info.plist` |
+| `BroadcomBCM2712*/`, `NVMeStubs/` | One folder for each kext, with its `Info.plist` |
 | `Tests/<driver>/` | Unit tests, which run on the Mac |
 | `DeviceTree/` | The nodes for PCIe, GPIO and UART |
 | `Tools/` | `build.sh`, `collection.sh`, checks that run during a build, and the script that writes `IONVMeController.hpp` |

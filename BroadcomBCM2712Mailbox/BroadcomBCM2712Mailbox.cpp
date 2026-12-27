@@ -1,6 +1,6 @@
 //
-//  BCM2712Mailbox.cpp
-//  BCM2712Mailbox
+//  BroadcomBCM2712Mailbox.cpp
+//  BroadcomBCM2712Mailbox
 //
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
@@ -9,19 +9,19 @@
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
-#include "BCM2712Mailbox.hpp"
+#include "BroadcomBCM2712Mailbox.hpp"
 
-#define LOG(format, ...) IOLog("BCM2712Mailbox: " format "\n", ##__VA_ARGS__)
+#define LOG(format, ...) IOLog("BroadcomBCM2712Mailbox: " format "\n", ##__VA_ARGS__)
 
 using Mailbox::Outcome;
 
 // MARK: - The service
 
 #define super IOService
-OSDefineMetaClassAndStructors(BCM2712Mailbox, IOService)
+OSDefineMetaClassAndStructors(BroadcomBCM2712Mailbox, IOService)
 
 /// One at a time, so the counters need no more
-Outcome BCM2712Mailbox::Firmware::ask(uint32_t tag, uint32_t *words, uint32_t count)
+Outcome BroadcomBCM2712Mailbox::Firmware::ask(uint32_t tag, uint32_t *words, uint32_t count)
 {
     questions->addValue(1);
     const uint64_t began = microseconds();
@@ -42,7 +42,7 @@ Outcome BCM2712Mailbox::Firmware::ask(uint32_t tag, uint32_t *words, uint32_t co
     return result == kIOReturnSuccess ? Outcome::good : Outcome::unsupported;
 }
 
-uint64_t BCM2712Mailbox::Firmware::microseconds()
+uint64_t BroadcomBCM2712Mailbox::Firmware::microseconds()
 {
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_continuous_time(), &ns);
@@ -50,7 +50,7 @@ uint64_t BCM2712Mailbox::Firmware::microseconds()
 }
 
 /// The kernel's deadlines are on a clock that stands still while the machine sleeps, ours goes on: so what is left is what counts
-bool BCM2712Mailbox::Firmware::wait(Lock &lock, const void *event, uint64_t until)
+bool BroadcomBCM2712Mailbox::Firmware::wait(Lock &lock, const void *event, uint64_t until)
 {
     const uint64_t now = microseconds();
     if (now >= until) {
@@ -62,7 +62,7 @@ bool BCM2712Mailbox::Firmware::wait(Lock &lock, const void *event, uint64_t unti
     return IOLockSleepDeadline(lock.held, const_cast<void *>(event), deadline, THREAD_UNINT) != THREAD_TIMED_OUT;
 }
 
-bool BCM2712Mailbox::start(IOService *provider)
+bool BroadcomBCM2712Mailbox::start(IOService *provider)
 {
     if (!super::start(provider)) {
         return false;
@@ -122,13 +122,13 @@ bool BCM2712Mailbox::start(IOService *provider)
     for (uint32_t i = 0; i < Mailbox::kTimeClasses; i++) {      // each question counts once, in the first that fits
         setProperty(names[i], _times[i].get());
     }
-    setProperty(kIOUserClientClassKey, "BCM2712MailboxUserClient");
+    setProperty(kIOUserClientClassKey, "BroadcomBCM2712MailboxUserClient");
     LOG("started: board %x, firmware %s", revision, version);
     registerService();
     return true;
 }
 
-void BCM2712Mailbox::free()
+void BroadcomBCM2712Mailbox::free()
 {
     if (_answers != nullptr) {
         _answers->~Answers();
@@ -137,12 +137,12 @@ void BCM2712Mailbox::free()
     super::free();
 }
 
-IOReturn BCM2712Mailbox::newUserClient(task_t task, void *security, UInt32 type, OSDictionary *properties, IOUserClient **handler)
+IOReturn BroadcomBCM2712Mailbox::newUserClient(task_t task, void *security, UInt32 type, OSDictionary *properties, IOUserClient **handler)
 {
     return type == 0 ? super::newUserClient(task, security, type, properties, handler) : kIOReturnUnsupported;
 }
 
-IOReturn BCM2712Mailbox::read(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age)
+IOReturn BroadcomBCM2712Mailbox::read(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age)
 {
     if (isInactive()) {
         return kIOReturnNotReady;
@@ -160,11 +160,11 @@ IOReturn BCM2712Mailbox::read(uint64_t request, char *text, uint32_t room, uint3
 
 #undef super
 #define super IOUserClient
-OSDefineMetaClassAndStructors(BCM2712MailboxUserClient, IOUserClient)
+OSDefineMetaClassAndStructors(BroadcomBCM2712MailboxUserClient, IOUserClient)
 
-bool BCM2712MailboxUserClient::start(IOService *provider)
+bool BroadcomBCM2712MailboxUserClient::start(IOService *provider)
 {
-    _mailbox.reset(OSDynamicCast(BCM2712Mailbox, provider), OSRetain);
+    _mailbox.reset(OSDynamicCast(BroadcomBCM2712Mailbox, provider), OSRetain);
     if (!_mailbox || !super::start(provider)) {
         return false;
     }
@@ -177,13 +177,13 @@ bool BCM2712MailboxUserClient::start(IOService *provider)
 }
 
 /// Also when the app has ended, however it did.
-IOReturn BCM2712MailboxUserClient::clientClose()
+IOReturn BroadcomBCM2712MailboxUserClient::clientClose()
 {
     terminate();
     return kIOReturnSuccess;
 }
 
-IOReturn BCM2712MailboxUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *arguments, IOExternalMethodDispatch *, OSObject *, void *)
+IOReturn BroadcomBCM2712MailboxUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *arguments, IOExternalMethodDispatch *, OSObject *, void *)
 {
     // The function; scalars in, bytes in, scalars out, bytes out
     static const IOExternalMethodDispatch calls[] = {
@@ -202,14 +202,14 @@ IOReturn BCM2712MailboxUserClient::externalMethod(uint32_t selector, IOExternalM
     return super::externalMethod(selector, arguments, &call, this, nullptr);
 }
 
-IOReturn BCM2712MailboxUserClient::interface(OSObject *, void *, IOExternalMethodArguments *arguments)
+IOReturn BroadcomBCM2712MailboxUserClient::interface(OSObject *, void *, IOExternalMethodArguments *arguments)
 {
     arguments->scalarOutput[0] = kMailboxVersion;
     arguments->scalarOutput[1] = kMailboxRequests;
     return kIOReturnSuccess;
 }
 
-IOReturn BCM2712MailboxUserClient::read(OSObject *target, void *, IOExternalMethodArguments *arguments)
+IOReturn BroadcomBCM2712MailboxUserClient::read(OSObject *target, void *, IOExternalMethodArguments *arguments)
 {
     if (arguments->structureOutputDescriptor != nullptr) {      // a buffer of more than 4096 bytes comes another way
         return kIOReturnBadArgument;
@@ -217,7 +217,7 @@ IOReturn BCM2712MailboxUserClient::read(OSObject *target, void *, IOExternalMeth
     uint32_t length = 0;
     int32_t code = 0;
     uint64_t age = 0;
-    const IOReturn result = static_cast<BCM2712MailboxUserClient *>(target)->_mailbox->read(arguments->scalarInput[0],
+    const IOReturn result = static_cast<BroadcomBCM2712MailboxUserClient *>(target)->_mailbox->read(arguments->scalarInput[0],
         static_cast<char *>(arguments->structureOutput), arguments->structureOutputSize, length, code, age);
     if (result == kIOReturnSuccess) {
         arguments->structureOutputSize = length;
@@ -227,9 +227,9 @@ IOReturn BCM2712MailboxUserClient::read(OSObject *target, void *, IOExternalMeth
     return result;
 }
 
-IOReturn BCM2712MailboxUserClient::board(OSObject *target, void *, IOExternalMethodArguments *arguments)
+IOReturn BroadcomBCM2712MailboxUserClient::board(OSObject *target, void *, IOExternalMethodArguments *arguments)
 {
-    BCM2712Mailbox *mailbox = static_cast<BCM2712MailboxUserClient *>(target)->_mailbox.get();
+    BroadcomBCM2712Mailbox *mailbox = static_cast<BroadcomBCM2712MailboxUserClient *>(target)->_mailbox.get();
     arguments->scalarOutput[0] = mailbox->boardRevision();
     arguments->scalarOutput[1] = mailbox->supplyMilliamps();
     return kIOReturnSuccess;

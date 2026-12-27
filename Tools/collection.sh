@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
         *) ids+=("$1"); shift;;
     esac
 done
-for d in ${ours[@]+"${ours[@]}"}; do case "$d" in Clocks|Mailbox) kexts+=("$products/BCM2712$d.kext");; *) kexts+=("$products/BroadcomBCM2712$d.kext");; esac; done
+for d in ${ours[@]+"${ours[@]}"}; do kexts+=("$products/BroadcomBCM2712$d.kext"); done
 idOf() { plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist"; }
 names=" "; for k in ${kexts[@]+"${kexts[@]}"}; do [ -d "$k" ] || stop "no kext at $k (Tools/build.sh makes ours)"; names+="$(idOf "$k") "; done
 hasPCIe=; hasNVMe=; case "$names" in *" io.xcr.BroadcomBCM2712PCIe "*) hasPCIe=yes;; esac; case "$names" in *" io.xcr.BroadcomBCM2712NVMe "*) hasNVMe=yes;; esac

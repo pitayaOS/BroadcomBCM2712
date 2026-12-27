@@ -4,14 +4,12 @@
 <dict>
 	<key>IOKitPersonalities</key>
 	<dict>
-		<key>BCM2712Clocks</key>
+		<key>BroadcomBCM2712Mailbox</key>
 		<dict>
 			<key>CFBundleIdentifier</key>
 			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>IOClass</key>
-			<string>BCM2712Clocks</string>
-			<key>IOMatchCategory</key>
-			<string>BCM2712Clocks</string>
+			<string>BroadcomBCM2712Mailbox</string>
 			<key>IONameMatch</key>
 			<string>raspberrypi,bcm2712-firmware</string>
 			<key>IOProviderClass</key>

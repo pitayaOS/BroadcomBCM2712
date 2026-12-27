@@ -1,6 +1,6 @@
 //
 //  MailboxTests.mm
-//  BCM2712Mailbox
+//  BroadcomBCM2712Mailbox
 //
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
@@ -20,7 +20,7 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include "../../BCM2712Mailbox/Mailbox.hpp"
+#include "../../BroadcomBCM2712Mailbox/Mailbox.hpp"
 
 namespace {
 

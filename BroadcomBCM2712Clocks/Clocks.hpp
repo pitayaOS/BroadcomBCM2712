@@ -1,6 +1,6 @@
 //
 //  Clocks.hpp
-//  BCM2712Clocks
+//  BroadcomBCM2712Clocks
 //
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
@@ -37,7 +37,7 @@ namespace Clocks {
 constexpr uint32_t kRateTag = 0x00030002, kLargestTag = 0x00030004, kTemperatureTag = 0x00030006, kSmallestTag = 0x00030007, kMeasureTag = 0x00030047, kTextTag = 0x00030080;
 constexpr uint32_t kSetTag = 0x00038002;                        ///< Clock, rate, and whether to leave the other settings of the turbo alone
 constexpr uint32_t kArm = 3, kCore = 4;                         ///< The firmware's numbers
-constexpr uint32_t kTextWords = 58;                             ///< A result code and a text, as BCM2712Mailbox sends them
+constexpr uint32_t kTextWords = 58;                             ///< A result code and a text, as BroadcomBCM2712Mailbox sends them
 
 constexpr uint32_t kMHz = 1'000'000;
 constexpr uint32_t kLeastRate = 100 * kMHz, kMostRate = 4'000 * kMHz;     ///< What is believed of a clock: the Pi 5's are 500 to 2400 MHz, a little more if somebody overclocks
@@ -57,7 +57,7 @@ constexpr uint64_t kFirstAgain = 15 * kSecond;                  ///< Before a cl
 constexpr uint32_t kTries = 4;                                  ///< So often in a row
 constexpr uint64_t kFirstCalm = kMinute, kLongestCalm = 16 * kMinute;     ///< So long after heat or low voltage nothing is asked for: twice as long each time
 constexpr uint64_t kForgets = 60 * kMinute;                     ///< After so long without trouble all these begin anew
-constexpr uint64_t kRestTimes = 3, kShortestRest = 1'000, kLongestRest = kSecond;    ///< After each question others get to the platform expert, as in BCM2712Mailbox
+constexpr uint64_t kRestTimes = 3, kShortestRest = 1'000, kLongestRest = kSecond;    ///< After each question others get to the platform expert, as in BroadcomBCM2712Mailbox
 constexpr uint32_t kLines = 4;                                  ///< Lines in the log about changes that are not ours, and one more every 5 minutes
 constexpr uint64_t kNextLine = 5 * kMinute;
 

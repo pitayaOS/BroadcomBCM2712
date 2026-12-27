@@ -1,6 +1,6 @@
 //
-//  BCM2712Mailbox.hpp
-//  BCM2712Mailbox
+//  BroadcomBCM2712Mailbox.hpp
+//  BroadcomBCM2712Mailbox
 //
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
@@ -14,8 +14,8 @@
 //  Optional in that node: supply-milliamps, what the power supply can give, if the loader knows it.
 //
 
-#ifndef BCM2712Mailbox_hpp
-#define BCM2712Mailbox_hpp
+#ifndef BroadcomBCM2712Mailbox_hpp
+#define BroadcomBCM2712Mailbox_hpp
 
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOService.h>
@@ -23,9 +23,9 @@
 #include <libkern/c++/OSSharedPtr.h>
 #include "Mailbox.hpp"
 
-class BCM2712Mailbox : public IOService
+class BroadcomBCM2712Mailbox : public IOService
 {
-    OSDeclareDefaultStructors(BCM2712Mailbox)
+    OSDeclareDefaultStructors(BroadcomBCM2712Mailbox)
 
 public:
     bool start(IOService *provider) override;
@@ -65,9 +65,9 @@ private:
 };
 
 /// One for each app that has the service open. It keeps nothing, so there is nothing to give back when the app ends.
-class BCM2712MailboxUserClient : public IOUserClient
+class BroadcomBCM2712MailboxUserClient : public IOUserClient
 {
-    OSDeclareDefaultStructors(BCM2712MailboxUserClient)
+    OSDeclareDefaultStructors(BroadcomBCM2712MailboxUserClient)
 
 public:
     bool start(IOService *provider) override;
@@ -79,7 +79,7 @@ private:
     static IOReturn read(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
     static IOReturn board(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
 
-    OSSharedPtr<BCM2712Mailbox> _mailbox;               // our provider, held: a call may still wait for its turn when both are being ended
+    OSSharedPtr<BroadcomBCM2712Mailbox> _mailbox;               // our provider, held: a call may still wait for its turn when both are being ended
 };
 
-#endif /* BCM2712Mailbox_hpp */
+#endif /* BroadcomBCM2712Mailbox_hpp */

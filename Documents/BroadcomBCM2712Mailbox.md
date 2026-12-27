@@ -1,6 +1,8 @@
-# BCM2712Mailbox
+# BroadcomBCM2712Mailbox
 
 Lets apps on macOS read the state of a Raspberry Pi 5 from its firmware: temperature, throttling, clocks, voltages, the power chip's readings, the firmware's version. The answers are those of the `vcgencmd` command under Linux. An IOKit driver in C++ with a small interface in plain C.
+
+Until 27 December 2026 this kext was called `BCM2712Mailbox`. On a Pi it has run under that name only; the code is the same. Take the old one out of the collection before you put this one in: both would match the same node. Apps look for the class `BroadcomBCM2712Mailbox`; [MailboxCalls.h](../BroadcomBCM2712Mailbox/MailboxCalls.h) has the old name, too.
 
 It only reads. It changes nothing on the board, and it gives out no serial number, no MAC address and no OTP.
 
@@ -42,7 +44,7 @@ At its start the driver asks for the firmware's version. The log then says `star
 
 ## For apps
 
-[MailboxCalls.h](../BCM2712Mailbox/MailboxCalls.h) is the whole contract, to be copied into the app's project. Any user may call, but not an app in the App Sandbox. There are three calls: the contract's version, one request by its number, and the board's revision with the supply's current.
+[MailboxCalls.h](../BroadcomBCM2712Mailbox/MailboxCalls.h) is the whole contract, to be copied into the app's project. Any user may call, but not an app in the App Sandbox. There are three calls: the contract's version, one request by its number, and the board's revision with the supply's current.
 
 | Requests | What the firmware is asked | An answer |
 |---|---|---|
@@ -91,7 +93,7 @@ All callers in the kernel share one mailbox, so the driver keeps its part small:
 - **First come, first served.** A call whose question cannot be put within five seconds gets `kIOReturnTimeout`.
 - **After a question without an answer** nothing is asked for five seconds.
 
-On a Pi most questions took 1 to 5 ms, a clock that runs about 11 ms, and the whole table 280 ms. `ioreg -rc BCM2712Mailbox` shows how many questions there were, how many had no answer, and how long they took.
+On a Pi most questions took 1 to 5 ms, a clock that runs about 11 ms, and the whole table 280 ms. `ioreg -rc BroadcomBCM2712Mailbox` shows how many questions there were, how many had no answer, and how long they took.
 
 ## Known limits
 
@@ -106,7 +108,7 @@ Tools/build.sh Mailbox          # the kext
 Tools/build.sh test Mailbox     # the unit tests
 ```
 
-`Mailbox.hpp` has the logic and knows nothing of the kernel; `BCM2712Mailbox.cpp` is the driver and its connections to apps.
+`Mailbox.hpp` has the logic and knows nothing of the kernel; `BroadcomBCM2712Mailbox.cpp` is the driver and its connections to apps.
 
 ## Sources
 

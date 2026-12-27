@@ -1,6 +1,6 @@
 //
 //  ClocksTests.mm
-//  BCM2712Clocks
+//  BroadcomBCM2712Clocks
 //
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
@@ -15,7 +15,7 @@
 #include <random>
 #include <string>
 #include <vector>
-#include "../../BCM2712Clocks/Clocks.hpp"
+#include "../../BroadcomBCM2712Clocks/Clocks.hpp"
 #include "PretendBoard.hpp"
 
 namespace {

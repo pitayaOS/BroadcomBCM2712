@@ -10,13 +10,11 @@ The 40 pins of the board's header are not here: they belong to RP1, the Pi's I/O
 
 ## What works
 
-**`WirelessPins.hpp` was written anew for this first version. The new file has not run on a Pi yet;** "on a Pi" below was with the one before it, which had the same numbers and places for all twelve pins.
-
 | What | How it was tried |
 |---|---|
-| Wi-Fi's pins and power line, C1 chip | On a Pi |
+| Wi-Fi's pins and power line, C1 chip | On a Pi: two starts, joined its network in both, once for more than two hours. Little was sent, so a heavy load is not tried with this version |
 | Wi-Fi's pins, D0 chip | Unit tests. Read on a Pi with a D0 chip, under Linux, the registers held the values of the table below. This driver has not set them there yet |
-| Bluetooth's pins and power line, C1 and D0 chip | On a Pi, both |
+| Bluetooth's pins and power line, C1 and D0 chip | On a Pi, both: the chip starts and runs at 3,000,000 baud, and macOS has Bluetooth on. No device was connected with this version |
 | All twelve pins, from every state to every state: no other bit changes, no wrong level on the way | Unit tests, against a model of the registers |
 | Every call and every error, four threads at once | In the simulator (QEMU). Those tests are not public yet |
 | No node, or a wrong name in `pin-layout` | In the simulator: there is no service, and the caller's wait ends at its time limit |

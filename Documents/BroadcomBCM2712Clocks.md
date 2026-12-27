@@ -1,6 +1,8 @@
-# BCM2712Clocks
+# BroadcomBCM2712Clocks
 
 Keeps the processor of a Raspberry Pi 5 at its full clock under macOS: 2400 MHz instead of 1500. An IOKit driver in C++.
+
+Until 27 December 2026 this kext was called `BCM2712Clocks`. On a Pi it has run under that name only; the code is the same. Take the old one out of the collection before you put this one in: both would match the same node.
 
 **Why it is needed:** the firmware runs the board at full speed for up to a minute after the start. Then it goes down to the lowest rates and stays there until the system asks for more, and macOS never asks. This driver does.
 
@@ -35,9 +37,9 @@ The firmware reported no throttling in either. The clock stays up at rest, too. 
 
 ## What it needs
 
-**1. The node.** A node of the device tree with `compatible = "raspberrypi,bcm2712-firmware"`, usually named `firmware`. It is in `raspberrypi/bcm2712.dtsi` of [pitayaOS/DeviceTrees](https://github.com/pitayaOS/DeviceTrees). [BCM2712Mailbox](BCM2712Mailbox.md) uses the same node. The two run side by side, in either order, and neither needs the other.
+**1. The node.** A node of the device tree with `compatible = "raspberrypi,bcm2712-firmware"`, usually named `firmware`. It is in `raspberrypi/bcm2712.dtsi` of [pitayaOS/DeviceTrees](https://github.com/pitayaOS/DeviceTrees). [BroadcomBCM2712Mailbox](BroadcomBCM2712Mailbox.md) uses the same node. The two run side by side, in either order, and neither needs the other.
 
-**2. The kernel's function.** The driver asks the firmware through `callPlatformFunction("bcm2712-firmware")`, which the kernel's platform expert has to offer. Apple's kernel does not; [pitayaOS/xnu](https://github.com/pitayaOS/xnu) does, and lets all of this driver's questions through. [BCM2712Mailbox](BCM2712Mailbox.md) says how it is called. **Without it this driver starts but can do nothing:** all rates stay 0. These are the tags; a kernel that filters has to let them through:
+**2. The kernel's function.** The driver asks the firmware through `callPlatformFunction("bcm2712-firmware")`, which the kernel's platform expert has to offer. Apple's kernel does not; [pitayaOS/xnu](https://github.com/pitayaOS/xnu) does, and lets all of this driver's questions through. [BroadcomBCM2712Mailbox](BroadcomBCM2712Mailbox.md) says how it is called. **Without it this driver starts but can do nothing:** all rates stay 0. These are the tags; a kernel that filters has to let them through:
 
 | Tag | What |
 |---|---|
@@ -60,7 +62,7 @@ Nothing is stored. Leave the argument out at the next start, and the board is as
 
 ## Does it work?
 
-`ioreg -rd1 -c BCM2712Clocks`, a minute or two after the start. Rates are in Hz, and 0 is "not known".
+`ioreg -rd1 -c BroadcomBCM2712Clocks`, a minute or two after the start. Rates are in Hz, and 0 is "not known".
 
 | Property | What |
 |---|---|
@@ -91,7 +93,7 @@ Tools/build.sh Clocks           # the kext
 Tools/build.sh test Clocks      # the unit tests
 ```
 
-`Clocks.hpp` has the rules and knows nothing of the kernel; `BCM2712Clocks.cpp` has the timer, the registry and the boot arguments; `Tests/Clocks/PretendBoard.hpp` is the model of the firmware.
+`Clocks.hpp` has the rules and knows nothing of the kernel; `BroadcomBCM2712Clocks.cpp` has the timer, the registry and the boot arguments; `Tests/Clocks/PretendBoard.hpp` is the model of the firmware.
 
 ## Sources
 
@@ -100,7 +102,7 @@ Tools/build.sh test Clocks      # the unit tests
 | The tags, their words, the clocks' numbers | The wiki of Raspberry Pi's `firmware` repository, "Mailbox property interface" |
 | 2400 and 910 MHz, 1500 and 500 MHz, the minute at full speed after the start | Raspberry Pi's documentation, `config.txt` |
 | The bits of `get_throttled` | Raspberry Pi's documentation, `vcgencmd` |
-| The tag for texts | The source of `vcgencmd` in Raspberry Pi's `utils` (BSD-3-Clause), see [BCM2712Mailbox](BCM2712Mailbox.md) |
+| The tag for texts | The source of `vcgencmd` in Raspberry Pi's `utils` (BSD-3-Clause), see [BroadcomBCM2712Mailbox](BroadcomBCM2712Mailbox.md) |
 | A measurement's answer has 0 where others repeat the clock's number | Seen on a Pi 5 |
 | How two drivers share a node | Apple's XNU: `IOService.cpp` |
 | The pauses, the number of tries | Our choice |

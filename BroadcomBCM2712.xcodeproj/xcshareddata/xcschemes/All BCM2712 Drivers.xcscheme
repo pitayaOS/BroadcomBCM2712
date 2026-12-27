@@ -29,8 +29,8 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "D7FE510130D90C000083ADEE"
-               BuildableName = "BCM2712Clocks.kext"
-               BlueprintName = "BCM2712Clocks"
+               BuildableName = "BroadcomBCM2712Clocks.kext"
+               BlueprintName = "BroadcomBCM2712Clocks"
                ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -43,8 +43,8 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "D7FE500130D90A000083ADEE"
-               BuildableName = "BCM2712Mailbox.kext"
-               BlueprintName = "BCM2712Mailbox"
+               BuildableName = "BroadcomBCM2712Mailbox.kext"
+               BlueprintName = "BroadcomBCM2712Mailbox"
                ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>

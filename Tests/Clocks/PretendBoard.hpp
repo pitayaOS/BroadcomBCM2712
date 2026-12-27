@@ -1,6 +1,6 @@
 //
 //  PretendBoard.hpp
-//  BCM2712Clocks
+//  BroadcomBCM2712Clocks
 //
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0

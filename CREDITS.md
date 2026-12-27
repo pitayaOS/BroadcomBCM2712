@@ -24,8 +24,8 @@ What the drivers know about the hardware comes from the documents and sources be
 | `BroadcomBCM2712PCIe/ConfigSpace.hpp` | EDK2: how configuration space is reached |
 | `BroadcomBCM2712GPIO/WirelessPins.hpp` | `pinctrl`; OpenBSD |
 | `BroadcomBCM2712UART/UART.hpp` | OpenBSD, FreeBSD |
-| `BCM2712Mailbox/Mailbox.hpp` | `vcgencmd`; EDK2 |
-| `BCM2712Clocks/Clocks.hpp` | the firmware's wiki; `vcgencmd`; Raspberry Pi's documentation |
+| `BroadcomBCM2712Mailbox/Mailbox.hpp` | `vcgencmd`; EDK2 |
+| `BroadcomBCM2712Clocks/Clocks.hpp` | the firmware's wiki; `vcgencmd`; Raspberry Pi's documentation |
 
 ## macOS
 

@@ -28,13 +28,13 @@
     },
     {
       "kind": "folder",
-      "path": "BCM2712Clocks",
+      "path": "BroadcomBCM2712Clocks",
       "target-membership": [
-        "BCM2712Clocks"
+        "BroadcomBCM2712Clocks"
       ],
       "membership-exceptions": [
         {
-          "target": "BCM2712Clocks",
+          "target": "BroadcomBCM2712Clocks",
           "exclusions": [
             "Info.plist"
           ]
@@ -58,13 +58,13 @@
     },
     {
       "kind": "folder",
-      "path": "BCM2712Mailbox",
+      "path": "BroadcomBCM2712Mailbox",
       "target-membership": [
-        "BCM2712Mailbox"
+        "BroadcomBCM2712Mailbox"
       ],
       "membership-exceptions": [
         {
-          "target": "BCM2712Mailbox",
+          "target": "BroadcomBCM2712Mailbox",
           "exclusions": [
             "Info.plist"
           ]
@@ -190,7 +190,7 @@
           "index": false
         },
         {
-          "path": "<PRODUCTS>/BCM2712Clocks.kext",
+          "path": "<PRODUCTS>/BroadcomBCM2712Clocks.kext",
           "id": "D7FE510230D90C000083ADEE",
           "type": "wrapper.cfbundle",
           "index": false
@@ -202,7 +202,7 @@
           "index": false
         },
         {
-          "path": "<PRODUCTS>/BCM2712Mailbox.kext",
+          "path": "<PRODUCTS>/BroadcomBCM2712Mailbox.kext",
           "id": "D7FE500230D90A000083ADEE",
           "type": "wrapper.cfbundle",
           "index": false
@@ -338,9 +338,9 @@
       }
     },
     {
-      "name": "BCM2712Clocks",
+      "name": "BroadcomBCM2712Clocks",
       "id": "D7FE510130D90C000083ADEE",
-      "product": "Products/BCM2712Clocks.kext",
+      "product": "Products/BroadcomBCM2712Clocks.kext",
       "product-type": "kernel-extension",
       "build-phases": [
         "headers",
@@ -368,21 +368,21 @@
         "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
         "DEVELOPMENT_TEAM": "",
         "GENERATE_INFOPLIST_FILE": "YES",
-        "INFOPLIST_FILE": "BCM2712Clocks/Info.plist",
+        "INFOPLIST_FILE": "BroadcomBCM2712Clocks/Info.plist",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
-        "MODULE_NAME": "io.xcr.BCM2712Clocks",
+        "MODULE_NAME": "io.xcr.BroadcomBCM2712Clocks",
         "MODULE_START": "0",
         "MODULE_STOP": "0",
-        "MODULE_VERSION": "1.0.0d2",
+        "MODULE_VERSION": "1.0.0d3",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
           "-mgeneral-regs-only"
         ],
         "OTHER_CPLUSPLUSFLAGS": "$(OTHER_CFLAGS)",
-        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BCM2712Clocks",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712Clocks",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "RUN_CLANG_STATIC_ANALYZER": "YES",
         "SHARED_TOOLS": "$(SRCROOT)/../Shared",
@@ -451,9 +451,9 @@
       }
     },
     {
-      "name": "BCM2712Mailbox",
+      "name": "BroadcomBCM2712Mailbox",
       "id": "D7FE500130D90A000083ADEE",
-      "product": "Products/BCM2712Mailbox.kext",
+      "product": "Products/BroadcomBCM2712Mailbox.kext",
       "product-type": "kernel-extension",
       "build-phases": [
         "headers",
@@ -481,21 +481,21 @@
         "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
         "DEVELOPMENT_TEAM": "",
         "GENERATE_INFOPLIST_FILE": "YES",
-        "INFOPLIST_FILE": "BCM2712Mailbox/Info.plist",
+        "INFOPLIST_FILE": "BroadcomBCM2712Mailbox/Info.plist",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
-        "MODULE_NAME": "io.xcr.BCM2712Mailbox",
+        "MODULE_NAME": "io.xcr.BroadcomBCM2712Mailbox",
         "MODULE_START": "0",
         "MODULE_STOP": "0",
-        "MODULE_VERSION": "1.0.0d2",
+        "MODULE_VERSION": "1.0.0d3",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
           "-mgeneral-regs-only"
         ],
         "OTHER_CPLUSPLUSFLAGS": "$(OTHER_CFLAGS)",
-        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BCM2712Mailbox",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712Mailbox",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "RUN_CLANG_STATIC_ANALYZER": "YES",
         "SHARED_TOOLS": "$(SRCROOT)/../Shared",

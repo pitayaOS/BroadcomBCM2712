@@ -1,6 +1,6 @@
 //
 //  Mailbox.hpp
-//  BCM2712Mailbox
+//  BroadcomBCM2712Mailbox
 //
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
