@@ -1,0 +1,33 @@
+//
+//  AppleNVMeRequest.hpp
+//  BroadcomBCM2712NVMe
+//
+//  Copyright 2026 Alex Garcia
+//  SPDX-License-Identifier: Apache-2.0
+//
+//  Declarations of interfaces of Apple's. Our own text here is under the Apache License 2.0; CREDITS.md says where each declaration comes from.
+//
+//  A command of Apple's NVMe driver in macOS 26.5 (25F71), for which Apple publishes no header: only what we call, and the fields that we use, as GetSMARTData(), SetNumQueues() and
+//  BuildCommandSetTempThreshold() use them. No check compares these: for another macOS look at each again in the binary of Apple's Kernel Debug Kit (KDK). None is ever made here: GetRequest() gives them, ReturnRequest() takes them back.
+//
+
+#ifndef AppleNVMeRequest_hpp
+#define AppleNVMeRequest_hpp
+
+#include <IOKit/IODMACommand.h>
+
+class AppleNVMeRequest : public IODMACommand {
+public:
+    void BuildCommandGetFeatures(unsigned char feature);
+    void BuildCommandSetFeaturesCommon(unsigned char feature);
+    IOReturn GenerateIOVMSegments(unsigned long long offset, unsigned long long length);
+
+    static constexpr uintptr_t kOwner = 0xa0;           ///< ProcessSyncNVMeRequest() retains it for so long
+    static constexpr uintptr_t kAnswer = 0xac;          ///< The first 32 bits of the drive's answer
+    static constexpr uintptr_t kMemory = 0xc0;
+    static constexpr uintptr_t kWord10 = 0x150, kWord11 = 0x154;                ///< Of the command
+
+    template <class Type> Type &field(uintptr_t at) { return *reinterpret_cast<Type *>(reinterpret_cast<uintptr_t>(this) + at); }
+};
+
+#endif /* AppleNVMeRequest_hpp */

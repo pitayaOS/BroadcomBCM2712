@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme
+   LastUpgradeVersion = "2730"
+   version = "1.7">
+   <BuildAction
+      parallelizeBuildables = "YES"
+      buildImplicitDependencies = "YES">
+      <BuildActionEntries>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4E0130D80A000083ADEE"
+               BuildableName = "BroadcomBCM2712GPIO.kext"
+               BlueprintName = "BroadcomBCM2712GPIO"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE510130D90C000083ADEE"
+               BuildableName = "BCM2712Clocks.kext"
+               BlueprintName = "BCM2712Clocks"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE500130D90A000083ADEE"
+               BuildableName = "BCM2712Mailbox.kext"
+               BlueprintName = "BCM2712Mailbox"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4F0130D80B000083ADEE"
+               BuildableName = "BroadcomBCM2712UART.kext"
+               BlueprintName = "BroadcomBCM2712UART"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4D0130D7B2000083ADEE"
+               BuildableName = "BroadcomBCM2712NVMe.kext"
+               BlueprintName = "BroadcomBCM2712NVMe"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE5A0130DC00000083ADEE"
+               BuildableName = "NVMeStubs.kext"
+               BlueprintName = "NVMeStubs"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4C0130D7A1000083ADEE"
+               BuildableName = "BroadcomBCM2712PCIe.kext"
+               BlueprintName = "BroadcomBCM2712PCIe"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <TestAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      shouldUseLaunchSchemeArgsEnv = "YES">
+      <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4E0330D80A000083ADEE"
+               BuildableName = "WirelessPinsTests.xctest"
+               BlueprintName = "WirelessPinsTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE510330D90C000083ADEE"
+               BuildableName = "ClocksTests.xctest"
+               BlueprintName = "ClocksTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE500330D90A000083ADEE"
+               BuildableName = "MailboxTests.xctest"
+               BlueprintName = "MailboxTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4F0330D80B000083ADEE"
+               BuildableName = "UARTTests.xctest"
+               BlueprintName = "UARTTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4D0330D7B2000083ADEE"
+               BuildableName = "CareTests.xctest"
+               BlueprintName = "CareTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4C0330D7A1000083ADEE"
+               BuildableName = "ConfigSpaceTests.xctest"
+               BlueprintName = "ConfigSpaceTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+      </Testables>
+   </TestAction>
+   <LaunchAction
+      buildConfiguration = "Release"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      launchStyle = "0"
+      useCustomWorkingDirectory = "NO"
+      ignoresPersistentStateOnLaunch = "NO"
+      debugDocumentVersioning = "YES"
+      debugServiceExtension = "internal"
+      allowLocationSimulation = "YES">
+   </LaunchAction>
+   <ProfileAction
+      buildConfiguration = "Release"
+      shouldUseLaunchSchemeArgsEnv = "YES"
+      savedToolIdentifier = ""
+      useCustomWorkingDirectory = "NO"
+      debugDocumentVersioning = "YES">
+   </ProfileAction>
+   <AnalyzeAction
+      buildConfiguration = "Debug">
+   </AnalyzeAction>
+   <ArchiveAction
+      buildConfiguration = "Release"
+      revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
+</Scheme>

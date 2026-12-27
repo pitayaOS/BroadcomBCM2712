@@ -1,0 +1,12 @@
+// Copyright 2026 Alex Garcia
+// SPDX-License-Identifier: Apache-2.0
+        // The serial port to the Bluetooth chip, for BroadcomBCM2712UART.kext; its pins come from BroadcomBCM2712GPIO.kext, whose node must be there too.
+        // The chip's own node ("bluetooth") is not below this one: bluetoothd looks for that name.
+        uarta {
+            name = "uarta";
+            compatible = "brcm,bcm7271-uart";
+            registers = <0x7d50c000 0x10 0x20 0x0>;     // eight, four bytes apart; the kext maps them itself
+            interrupts = <0x134 0x1 0x80 0x0>;          // SPI 276, a level: INTID 308
+            interrupt-parent = <0x2>;                   // the GIC's AAPL,phandle in the Pi's tree
+            clock-frequency = <96000000>;
+        };

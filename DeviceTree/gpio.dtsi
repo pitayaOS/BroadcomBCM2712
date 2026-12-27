@@ -1,0 +1,10 @@
+// Copyright 2026 Alex Garcia
+// SPDX-License-Identifier: Apache-2.0
+        // The pins of the Wi-Fi and Bluetooth chip, for BroadcomBCM2712GPIO.kext, which alone writes to both blocks. For a simulator without these registers add `no-hardware`.
+        gpio {
+            name = "gpio";
+            compatible = "brcm,bcm2712-gpio";
+            registers = <0x7d504100 0x10 0x30 0x0       // pin controller; the kext has both addresses itself
+                         0x7d508500 0x10 0x40 0x0>;     // GPIO block
+            pin-layout = "?";                           // PUT IN c0 (for a C0 or C1 chip) or d0, see Documents/BroadcomBCM2712GPIO.md. With anything else the driver does not start
+        };

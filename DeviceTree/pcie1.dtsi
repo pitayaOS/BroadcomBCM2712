@@ -1,0 +1,20 @@
+// Copyright 2026 Alex Garcia
+// SPDX-License-Identifier: Apache-2.0
+    // The external PCI Express lane (the Pi's PCIe connector), for BroadcomBCM2712PCIe.kext. A child of the root, as `arm-io` is.
+    // The controller's registers at 0x10_0011_0000. INTA to INTD are SPIs 219 to 222, INTIDs 251 to 254, levels; interrupt-parent is the GIC's
+    // AAPL,phandle in your tree (2 here).
+    // `ranges`: one 32-bit window, 64 MiB at 0x3c00_0000 on the bus, reached by processors at 0x18_0000_0000. ITS BUS ADDRESSES MUST LIE OUTSIDE THE
+    // MEMORY THAT THE LOADER GIVES THE KERNEL (here from 0x4300_0000 on), or data on its way to that memory is lost; the driver refuses to start
+    // otherwise (Documents/BroadcomBCM2712PCIe.md). Cells: PCI space, PCI address low, high; processor's address low, high; size low, high.
+    // `knows-low-memory = <0x1>;` is for a kernel that asks for it; github.com/pitayaOS/DeviceTrees sets it.
+    // `max-link-speed = <0x3>;` would allow generation 3 (8 GT/s). Without it the link stays at generation 2.
+    pcie1 {
+        name = "pcie1";
+        compatible = "brcm,bcm2712-pcie";
+        registers = <0x110000 0x10 0xa000 0x0>;
+        #address-cells = <0x3>;
+        #size-cells = <0x2>;
+        ranges = <0x2000000 0x3c000000 0x0 0x0 0x18 0x4000000 0x0>;
+        interrupts = <0xfb 0x1 0x80 0x0 0xfc 0x1 0x80 0x0 0xfd 0x1 0x80 0x0 0xfe 0x1 0x80 0x0>;
+        interrupt-parent = <0x2>;
+    };

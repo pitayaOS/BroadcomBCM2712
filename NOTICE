@@ -1,0 +1,5 @@
+BroadcomBCM2712
+Copyright 2026 Alex Garcia
+
+The set-up of the PCI Express controller follows EDK2's port to the Raspberry Pi 5 (BSD-2-Clause-Patent). Its copyright lines and licence are
+in CREDITS.md and belong with every copy, also a built one.

@@ -1,0 +1,103 @@
+# Credits
+
+What the drivers know about the hardware comes from the documents and sources below, and from measurements on Raspberry Pis. Facts were taken, in one case an order of steps (EDK2) and in one a way to measure (FreeBSD). Each driver's page in `Documents/` says which fact is from where, under "Sources".
+
+## Hardware
+
+| Source | Licence | For |
+|---|---|---|
+| [EDK2's port to the Raspberry Pi 5](https://github.com/worproject/edk2-platforms/tree/8e1779b538bcc1e6dc68d7df625394f933651d7a/Silicon/Broadcom/Bcm27xx): `Bcm2712Pcie.h`, `Bcm2712PciHostBridge.c`, `Bcm2712PciSegmentLib/PciSegmentLib.c` | BSD-2-Clause-Patent, [below](#edk2) | The PCI Express controller: its registers, and the order in which it is set up |
+| The same repository: `Platform/RaspberryPi/Include/IndustryStandard/RpiMbox.h` | BSD-2-Clause-Patent, Copyright (c) 2019-2020 Pete Batard; 2017-2020 Andrei Warkentin; 2016 Linaro Limited | The firmware's tag for the board's revision |
+| [raspberrypi/utils](https://github.com/raspberrypi/utils): `pinctrl/gpiochip_bcm2712.c`, `vcgencmd` | BSD-3-Clause, Copyright (c) 2023, Raspberry Pi Ltd. | Functions, numbers and places of the pins; the firmware's tag for texts |
+| [OpenBSD](https://www.openbsd.org): `bcmstbgpio.c`, `bcmstbpinctrl.c` | ISC, Copyright (c) 2025 Mark Kettenis | The GPIO block; places and numbers of functions, to compare |
+| OpenBSD: `ns16550reg.h`; [FreeBSD](https://www.freebsd.org): `ns16550.h` | BSD-3-Clause, Copyright (c) 1991 The Regents of the University of California | The serial port's registers and bits |
+| OpenBSD: `comreg.h` | BSD, Copyright (c) 1997 - 1998, Jason Downs; Copyright (c) 1991 The Regents of the University of California | The bit for automatic flow control |
+| FreeBSD: `uart_dev_ns8250.c` | BSD-2-Clause, Copyright (c) 2003 Marcel Moolenaar | How a FIFO is measured in loopback; the byte that is read when none waits |
+| Linux: the binding `brcm,bcm7271-uart.yaml` | GPL-2.0-only OR BSD-2-Clause, used under BSD-2-Clause | That this port is based on an 8250 |
+| The Raspberry Pi 5's device tree, as its firmware hands it to a kernel | read as a description of the board | Addresses, interrupts, clocks, pulls |
+| Raspberry Pi: the [documentation of its computers](https://www.raspberrypi.com/documentation/computers/), the firmware's wiki, "Mailbox property interface" | documents | Clocks, throttling, the firmware's tags |
+| The PCI Express Base Specification; the NVMe standard; Texas Instruments' data sheet of the TL16C750E | documents | The link and its errors; the drive's rest; CTS in loopback |
+
+| File | Follows |
+|---|---|
+| `BroadcomBCM2712PCIe/Controller.hpp` | EDK2: registers, and the order of `PcieInitRc()` |
+| `BroadcomBCM2712PCIe/ConfigSpace.hpp` | EDK2: how configuration space is reached |
+| `BroadcomBCM2712GPIO/WirelessPins.hpp` | `pinctrl`; OpenBSD |
+| `BroadcomBCM2712UART/UART.hpp` | OpenBSD, FreeBSD |
+| `BCM2712Mailbox/Mailbox.hpp` | `vcgencmd`; EDK2 |
+| `BCM2712Clocks/Clocks.hpp` | the firmware's wiki; `vcgencmd`; Raspberry Pi's documentation |
+
+## macOS
+
+Apple publishes no headers for some classes that these drivers build on. Their names, the order of their methods and their sizes were read in the binaries of Apple's Kernel Debug Kit for macOS 26.5 (25F71) and written down as declarations. Nothing of Apple's code is here.
+
+| File | Classes | From |
+|---|---|---|
+| `BroadcomBCM2712NVMe/IONVMeController.hpp` | IONVMeFamily's controller | the Kernel Debug Kit's binary, by `Tools/NVMe/apple-classes.py` |
+| `BroadcomBCM2712NVMe/AppleNVMeBuffer.hpp`, `AppleNVMeRequest.hpp` | IONVMeFamily's memory and commands: only what we use | the same binary |
+| `BroadcomBCM2712PCIe/IOPCIHostBridge.hpp` | IOPCIFamily's host bridge | the Kernel Debug Kit's binary; how the family works was read in Apple's published [IOPCIFamily](https://github.com/apple-oss-distributions/IOPCIFamily) (APSL) |
+| `NVMeStubs/NVMeStubs.c` | the names of five functions that IONVMeFamily links to | the Kernel Debug Kit's binary |
+
+`Tools/hfs-root.py` follows Apple's Technical Note TN1150. How the kernel treats caches, timers and calls was read in Apple's published [XNU](https://github.com/apple-oss-distributions/xnu) (APSL), and the mark that keeps a partition from being mounted was seen in the binary of `diskarbitrationd`. Nothing was copied.
+
+## EDK2
+
+```
+Copyright (c) 2024, Mario Bălănică <mariobalanica02@gmail.com>
+Copyright (c) 2019, Jeremy Linton
+Copyright (c) 2017, Linaro, Ltd. All rights reserved.
+Copyright (c) 2007 - 2012, Intel Corporation. All rights reserved.
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+Subject to the terms and conditions of this license, each copyright holder
+and contributor hereby grants to those receiving rights under this license
+a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+(except for failure to satisfy the conditions of this license) patent
+license to make, have made, use, offer to sell, sell, import, and otherwise
+transfer this software, where such license applies only to those patent
+claims, already acquired or hereafter acquired, licensable by such copyright
+holder or contributor that are necessarily infringed by:
+
+(a) their Contribution(s) (the licensed copyrights of copyright holders and
+    non-copyrightable additions of contributors, in source or binary form)
+    alone; or
+
+(b) combination of their Contribution(s) with the work of authorship to
+    which such Contribution(s) was added by such copyright holder or
+    contributor, if, at the time the Contribution is added, such addition
+    causes such combination to be necessarily infringed. The patent license
+    shall not apply to any other combinations which include the
+    Contribution.
+
+Except as expressly stated above, no rights or licenses from any copyright
+holder or contributor is granted under this license, whether expressly, by
+implication, estoppel or otherwise.
+
+DISCLAIMER
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Trademarks
+
+Raspberry Pi is a trademark of Raspberry Pi Ltd. Broadcom is a trademark of Broadcom Inc. macOS and Mac are trademarks of Apple Inc. This project is not affiliated with or endorsed by any of them.

@@ -1,0 +1,950 @@
+//
+//  BroadcomBCM2712NVMe.cpp
+//  BroadcomBCM2712NVMe
+//
+//  Copyright 2026 Alex Garcia
+//  SPDX-License-Identifier: Apache-2.0
+//
+
+#include "BroadcomBCM2712NVMe.hpp"
+#include "AppleNVMeRequest.hpp"
+#include "Firmware.hpp"
+#include <IOKit/IOLib.h>
+#include <IOKit/IOUserClient.h>
+#include <IOKit/storage/IOMedia.h>
+#include <ptrauth.h>
+
+#define log(format, ...) IOLog("BroadcomBCM2712NVMe: " format "\n", ##__VA_ARGS__)
+
+using NVMe::Plan;
+
+/// Apple's timer that looks for old commands. No more of it than is called here: CheckForTimeout() switches it off before it calls CommandTimeout()
+class AppleNVMeRequestTimer : public IOTimerEventSource {
+public:
+    uint64_t EnableRequestTimer(bool on);
+};
+
+static uint64_t uptime()
+{
+    uint64_t now, nanoseconds;
+    clock_get_uptime(&now);
+    absolutetime_to_nanoseconds(now, &nanoseconds);
+    return nanoseconds;
+}
+
+#pragma mark - Memory for both sides
+
+OSDefineMetaClassAndStructors(BroadcomBCM2712NVMeBuffer, AppleNVMeBuffer)
+
+/// As AppleNVMeBuffer::Create() does it without a mapper, but not cached. Normal memory, not device memory: it is cleared with bzero.
+BroadcomBCM2712NVMeBuffer *BroadcomBCM2712NVMeBuffer::create(unsigned int size, unsigned int alignment)
+{
+    if (size == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0) {
+        return nullptr;
+    }
+    BroadcomBCM2712NVMeBuffer *buffer = OSTypeAlloc(BroadcomBCM2712NVMeBuffer);
+    if (buffer == nullptr || !buffer->init()) {
+        OSSafeReleaseNULL(buffer);
+        return nullptr;
+    }
+    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+        IOOptionBits(kIODirectionInOut) | kIOMemoryPhysicallyContiguous | kIOMapWriteCombineCache, size, ~static_cast<mach_vm_address_t>(alignment - 1));
+    if (memory == nullptr || memory->prepare() != kIOReturnSuccess) {
+        OSSafeReleaseNULL(memory);
+        buffer->release();
+        return nullptr;
+    }
+    bzero(memory->getBytesNoCopy(), size);
+    buffer->_memory = memory;                       // free() completes and releases it
+    buffer->_size = size;
+    buffer->_alignment = alignment;
+    buffer->_physical = memory->getPhysicalAddress();
+    return buffer;
+}
+
+#pragma mark - The driver
+
+OSDefineMetaClassAndStructors(BroadcomBCM2712NVMe, IONVMeController)
+
+bool BroadcomBCM2712NVMe::start(IOService *provider)
+{
+    _ledger = IONewZero(NVMe::Ledger<kCommands>, 1);
+    _work = IONewZero(Work, kCommands);
+    _lock = IOSimpleLockAlloc();
+    uint32_t all = 0;
+    PE_parse_boot_argn("bcm2712-log", &all, sizeof(all));
+    _logsAll = all != 0;
+    if (_ledger == nullptr || _work == nullptr || _lock == nullptr) {
+        log("no memory");
+        return false;
+    }
+    const bool ok = IONVMeController::start(provider);
+    if (ok) {
+        log("started: queues and %u lists of pages are not cached, data is cleaned and flushed", _lists);
+        publishCounts();
+        publishAges();
+        _drive = OSDynamicCast(IOPCIDevice, provider);
+        if (_drive != nullptr) {
+            _drive->retain();
+        }
+        letLinkSleep(provider);
+        _beatLoop = IOWorkLoop::workLoop();
+        _beat = _beatLoop != nullptr ? IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &BroadcomBCM2712NVMe::beat)) : nullptr;
+        if (_beat != nullptr && _beatLoop->addEventSource(_beat) == kIOReturnSuccess) {
+            nextBeat(_beat);
+        }
+    } else {
+        log("Apple's driver does not start");
+    }
+    return ok;
+}
+
+/// Waits for a beat that is under way
+void BroadcomBCM2712NVMe::endBeats()
+{
+    if (_beat != nullptr) {
+        _beat->cancelTimeout();
+        _beatLoop->removeEventSource(_beat);
+    }
+    OSSafeReleaseNULL(_beat);
+    OSSafeReleaseNULL(_beatLoop);
+    if (_lock != nullptr) {                             // that none comes any more is no standstill
+        IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+        _pulse.asked = 0;
+        IOSimpleLockUnlockEnableInterrupt(_lock, state);
+    }
+}
+
+void BroadcomBCM2712NVMe::nextBeat(IOTimerEventSource *timer)
+{
+    IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+    _pulse.ask(uptime());
+    IOSimpleLockUnlockEnableInterrupt(_lock, state);
+    timer->setTimeoutMS(2000);
+}
+
+/// Nobody could take the link's sleep back when this driver is gone
+void BroadcomBCM2712NVMe::stop(IOService *provider)
+{
+    endBeats();
+    _sleep.takeBack();
+    IONVMeController::stop(provider);
+}
+
+void BroadcomBCM2712NVMe::free()
+{
+    endBeats();
+    OSSafeReleaseNULL(_sleep.link.drive);
+    OSSafeReleaseNULL(_sleep.link.port);
+    OSSafeReleaseNULL(_drive);
+    for (OSNumber *&number : _numbers) {
+        OSSafeReleaseNULL(number);
+    }
+    for (auto &kind : _ageNumbers) {
+        for (OSNumber *&number : kind) {
+            OSSafeReleaseNULL(number);
+        }
+    }
+    if (_ledger != nullptr) {
+        IODelete(_ledger, NVMe::Ledger<kCommands>, 1);
+    }
+    if (_work != nullptr) {
+        IODelete(_work, Work, kCommands);
+    }
+    if (_lock != nullptr) {
+        IOSimpleLockFree(_lock);
+        _lock = nullptr;
+    }
+    IONVMeController::free();
+}
+
+/// The Pi's own drive is an internal one. Only its place is said: `built-in` on the PCI device would say it, too, but then Apple's driver panics when a drive fails, instead of taking it
+/// away. The namespaces copy it from here afterwards, and macOS's file system, diskutil and Finder go by it. `bcm2712-nvme-external=1` leaves it as Apple's driver has it.
+uint64_t BroadcomBCM2712NVMe::SetNVMeProperties()
+{
+    const uint64_t result = IONVMeController::SetNVMeProperties();
+    uint32_t external = 0;
+    PE_parse_boot_argn("bcm2712-nvme-external", &external, sizeof(external));
+    if (external == 0) {
+        setProperty("Physical Interconnect Location", "Internal");
+    }
+    return result;
+}
+
+/// The lists of pages come from the pool of requests, which has an allocator of its own that does not ask AllocateNVMeBuffer(). The controller
+/// can name another one, in two fields that are empty in IONVMeController: an object, and a function that gets it.
+uint64_t BroadcomBCM2712NVMe::AllocateResources()
+{
+    struct Allocator {
+        OSObject *owner;
+        void *action;
+    };
+    constexpr uintptr_t kAllocator = 536;           // in an IONVMeController of 26.5 (25F71), as AllocateResources() hands it on
+    constexpr uint16_t kActionType = 0x5972;        // the type with which a function in this field is signed
+    Allocator *const allocator = reinterpret_cast<Allocator *>(reinterpret_cast<uintptr_t>(this) + kAllocator);
+    if (allocator->owner != nullptr || allocator->action != nullptr) {
+        log("Apple's driver is not as expected: no place for the allocator");
+        return kIOReturnUnsupported;
+    }
+    allocator->owner = this;
+    allocator->action = ptrauth_auth_and_resign(reinterpret_cast<void *>(&allocateList), ptrauth_key_function_pointer, 0, ptrauth_key_function_pointer, kActionType);
+    _lists = 0;
+    const uint64_t result = IONVMeController::AllocateResources();
+    if (static_cast<IOReturn>(result) == kIOReturnSuccess && _lists == 0) {
+        log("Apple's driver is not as expected: its lists of pages would be cached");
+        ReleaseResources();
+        return kIOReturnUnsupported;
+    }
+    return result;
+}
+
+AppleNVMeBuffer *BroadcomBCM2712NVMe::allocateList(OSObject *owner, unsigned int size, unsigned int alignment, IOMapper *)
+{
+    static_cast<BroadcomBCM2712NVMe *>(owner)->_lists++;
+    return BroadcomBCM2712NVMeBuffer::create(size, alignment);
+}
+
+AppleNVMeBuffer *BroadcomBCM2712NVMe::AllocateNVMeBuffer(unsigned int size, unsigned int alignment)
+{
+    return BroadcomBCM2712NVMeBuffer::create(size, alignment);
+}
+
+AppleNVMeBuffer *BroadcomBCM2712NVMe::AllocateNVMeQueue(unsigned int size, unsigned short, unsigned char)
+{
+    return BroadcomBCM2712NVMeBuffer::create(size, 0x1000);             // as Apple's
+}
+
+#pragma mark - Commands
+
+uint64_t BroadcomBCM2712NVMe::SetPendingRequest(unsigned int command, AppleNVMeRequest *request)
+{
+    IODMACommand *dma = reinterpret_cast<IODMACommand *>(request);      // its superclass, and the only one
+    IOMemoryDescriptor *callers = const_cast<IOMemoryDescriptor *>(dma->getMemoryDescriptor());
+    Work work = { };
+    Plan plan = Plan::none;
+    bool isCopy = false;
+    work.kind = NVMe::Kind::noData;
+    if (callers != nullptr && dma->getPreparedOffsetAndLength(&work.offset, &work.length) == kIOReturnSuccess && work.length != 0) {
+        const bool toMemory = (callers->getDirection() & kIODirectionIn) != 0;
+        work.kind = toMemory ? NVMe::Kind::read : NVMe::Kind::write;
+        work.memory = dma->getIOMemoryDescriptor();
+        isCopy = work.memory != callers;
+        if (isCopy) {                                                   // in pages of its own
+            work.offset = 0;
+            plan = NVMe::plan(toMemory, 0, 0, work.length);
+        } else {
+            IOByteCount run;
+            const uint64_t first = callers->getPhysicalSegment(work.offset, &run, kIOMemoryMapperNone);
+            const uint64_t last = callers->getPhysicalSegment(work.offset + work.length - 1, &run, kIOMemoryMapperNone);
+            plan = NVMe::plan(toMemory, first, last + 1, work.length);
+        }
+        work.memory->retain();
+    }
+    if (plan == Plan::shared && _ledger->shared < 4) {                  // beat() tells of the others
+        log("%llu bytes to be read share a cache line with others: THESE OR THE OTHERS ARE AT RISK", work.length);
+    }
+    if (work.memory != nullptr) {
+        work.memory->performOperation(kIOMemoryIncoherentIOStore, work.offset, work.length);
+    }
+    work.request = request;
+    clock_get_uptime(&work.since);
+    IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+    const bool ok = _ledger->begin(command, plan);
+    if (ok) {
+        _work[command] = work;
+        _copies += isCopy;
+    }
+    IOSimpleLockUnlockEnableInterrupt(_lock, state);
+    if (!ok) {
+        panic("BroadcomBCM2712NVMe: command %u begins a second time, or there is no such number", command);     // its data could not be cared for
+    }
+    return IONVMeController::SetPendingRequest(command, request);
+}
+
+uint64_t BroadcomBCM2712NVMe::ClearPendingRequest(unsigned int command, AppleNVMeRequest *request, NVMeResetPersistentMappingsFlags_t flags)
+{
+    Work work = { };
+    uint64_t ended, age;
+    clock_get_uptime(&ended);
+    IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+    const Plan plan = _ledger->end(command);
+    if (command < kCommands) {
+        work = _work[command];
+        _work[command] = { };
+    }
+    if (work.since != 0) {
+        absolutetime_to_nanoseconds(NVMe::openFor(ended, work.since), &age);
+        _ages.add(work.kind, age);
+        if (_takes) {
+            _taken++;
+            _takenOld += age > NSEC_PER_SEC;
+        }
+    }
+    if (_logsAll && plan != Plan::none) {
+        const Counts counts = this->counts();
+        if (counts.open == 0) {
+            _quiet = counts;
+        }
+    }
+    IOSimpleLockUnlockEnableInterrupt(_lock, state);
+
+    if (work.memory != nullptr) {
+        if (plan != Plan::clean) {
+            work.memory->performOperation(kIOMemoryIncoherentIOFlush, work.offset, work.length);
+        }
+        work.memory->release();
+    }
+    return IONVMeController::ClearPendingRequest(command, request, flags);
+}
+
+#pragma mark - The last look
+
+/// CheckForTimeout(), Apple's action for the timer, has switched the timer off and found this command. It runs on a thread of the kernel's for timers, not on
+/// the work loop's own, but with the same gate closed as an interrupt's handler. So that may be called from here, and no command can end beside it. What the other verdicts mean is in Rescue.hpp.
+uint64_t BroadcomBCM2712NVMe::CommandTimeout(AppleNVMeRequest *request)
+{
+    IOPCIDevice *const drive = OSDynamicCast(IOPCIDevice, getProvider());
+    uint32_t command = kCommands;
+    uint64_t since = 0;
+    IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+    for (uint32_t i = 0; i < kCommands; i++) {
+        const Work &work = _work[i];
+        if (work.since != 0 && work.request == request) {
+            command = i;
+            since = work.since;
+        }
+    }
+    IOSimpleLockUnlockEnableInterrupt(_lock, state);
+    if (_gaveUp || drive == nullptr || drive->isInactive() || (GetPanickedState() & 1) != 0 || command == kCommands) {
+        return IONVMeController::CommandTimeout(request);
+    }
+
+    struct Drive {
+        BroadcomBCM2712NVMe *driver;
+        IOPCIDevice *device;
+        uint32_t command;
+        uint64_t since;
+        const char *interrupt;
+        uint32_t status;
+        bool failed()
+        {
+            const bool answers = device->extendedConfigRead32(0) != 0xffffffff;
+            interrupt = !answers ? "not known: the drive is silent" : (driver->ReadRegister32(0xc) & 1) != 0 ? "masked" : "not masked";
+            status = answers ? static_cast<uint32_t>(driver->ReadRegister32(0x1c)) : 0xffffffff;
+            return status != 0xffffffff && (status & 2) != 0;
+        }
+        void takeAnswers()
+        {
+            set(true);
+            driver->HandleInterruptRequest(nullptr, 1);         // both completion queues; it does not use its arguments, and takes the mask off at its end
+            set(false);
+        }
+        void set(bool takes)
+        {
+            IOInterruptState state = IOSimpleLockLockDisableInterrupt(driver->_lock);
+            if (takes) {
+                driver->_taken = driver->_takenOld = 0;
+            }
+            driver->_takes = takes;
+            IOSimpleLockUnlockEnableInterrupt(driver->_lock, state);
+        }
+        bool gone() { return driver->_gaveUp; }
+        bool ended()                                            // or begun anew, as Apple's driver does it after some errors
+        {
+            IOInterruptState state = IOSimpleLockLockDisableInterrupt(driver->_lock);
+            const bool ended = driver->_work[command].since != since;
+            IOSimpleLockUnlockEnableInterrupt(driver->_lock, state);
+            return ended;
+        }
+        uint64_t now() { return uptime(); }
+        uint64_t standstillOver(uint64_t now)
+        {
+            IOInterruptState state = IOSimpleLockLockDisableInterrupt(driver->_lock);
+            driver->_pulse.look(now);
+            const uint64_t over = driver->_pulse.over;
+            IOSimpleLockUnlockEnableInterrupt(driver->_lock, state);
+            return over;
+        }
+        uint64_t waitingSince()
+        {
+            uint64_t first = 0;
+            IOInterruptState state = IOSimpleLockLockDisableInterrupt(driver->_lock);
+            for (uint32_t i = 0; i < kCommands; i++) {
+                const Work &work = driver->_work[i];
+                if (work.since != 0 && work.tooOld != 0 && (first == 0 || work.tooOld < first)) {
+                    first = work.tooOld;
+                }
+            }
+            IOSimpleLockUnlockEnableInterrupt(driver->_lock, state);
+            return first;
+        }
+    } it = { this, drive, command, since, "", 0 };
+
+    uint64_t now, age;
+    clock_get_uptime(&now);
+    absolutetime_to_nanoseconds(NVMe::openFor(now, since), &age);
+    const NVMe::Look look = NVMe::lastLook(it);
+
+    // After the verdict, so that the log's slow line does not come between the look and what follows from it
+    now = uptime();
+    state = IOSimpleLockLockDisableInterrupt(_lock);
+    _pulse.look(now);
+    const NVMe::Pulse pulse = _pulse;
+    const uint32_t taken = _taken, takenOld = _takenOld;
+    if (look.verdict != NVMe::Verdict::gone) {          // then most have ended without an answer
+        _answersTaken += taken;
+    }
+    if (look.verdict == NVMe::Verdict::answered) {
+        _rescues++;
+    } else if (look.verdict == NVMe::Verdict::wait) {
+        _moreTimes++;
+        if (_work[command].tooOld == 0) {
+            _work[command].tooOld = now;
+        }
+    } else {
+        _gaveUp = true;
+    }
+    IOSimpleLockUnlockEnableInterrupt(_lock, state);
+
+    uint64_t result = 0;
+    switch (look.verdict) {
+        case NVMe::Verdict::answered: checkAgain(10 * NVMe::kMillisecond); break;       // for other old commands
+        case NVMe::Verdict::wait: checkAgain(look.more); break;
+        case NVMe::Verdict::giveUp: result = IONVMeController::CommandTimeout(request); break;
+        case NVMe::Verdict::gone: break;                // the request may belong to somebody else by now, and Apple's driver has switched the timer off for good
+    }
+    char beats[80];                                     // short, or another line comes in between on the serial line
+    if (pulse.over != 0) {
+        snprintf(beats, sizeof(beats), "last standstill %llu ms, over for %llu ms", pulse.length / NVMe::kMillisecond, NVMe::openFor(now, pulse.over) / NVMe::kMillisecond);
+    } else {
+        strlcpy(beats, "no standstill", sizeof(beats));
+    }
+    char said[80];
+    if (look.verdict == NVMe::Verdict::wait) {
+        snprintf(said, sizeof(said), "no answer, %llu ms more after a standstill", look.more / NVMe::kMillisecond);
+    } else {
+        strlcpy(said, look.verdict == NVMe::Verdict::answered ? "ANSWERED, BUT NOT TAKEN: the disk stays" : look.verdict == NVMe::Verdict::gone
+            ? "the drive has failed, Apple's driver has given the disk up meanwhile" : "no answer, the disk is given up", sizeof(said));
+    }
+    log("last look: command %u, %llu ms old: %s. %u %s, %u over a second old. Interrupt %s, CSTS %x, %s", command, age / NVMe::kMillisecond, said, taken,
+        look.verdict == NVMe::Verdict::gone ? "commands ended" : "answers taken", takenOld,
+        it.interrupt, it.status, beats);
+    return result;
+}
+
+/// Only Apple's FatalHandling() and its handler for interrupts call this, and nothing takes it back
+uint64_t BroadcomBCM2712NVMe::SetFatalState(bool fatal)
+{
+    _gaveUp = true;
+    return IONVMeController::SetFatalState(fatal);
+}
+
+/// CheckForTimeout() goes on by itself from there: if no command is too old then, its next look is as far away as usual
+void BroadcomBCM2712NVMe::checkAgain(uint64_t nanoseconds)
+{
+    AppleNVMeRequestTimer *const timer = *reinterpret_cast<AppleNVMeRequestTimer **>(reinterpret_cast<uintptr_t>(this) + kRequestTimer);
+    timer->EnableRequestTimer(true);
+    timer->setTimeoutMS(static_cast<UInt32>(nanoseconds / NVMe::kMillisecond) + 1);
+    if (getProvider()->isInactive()) {                  // Apple's driver has switched the timer off for good, or will do it after this
+        DisableTimers();
+    }
+}
+
+BroadcomBCM2712NVMe::Counts BroadcomBCM2712NVMe::counts() const
+{
+    const NVMe::Ledger<kCommands> &l = *_ledger;
+    return { l.cleaned, l.flushed, l.done, l.wrong, _copies, l.shared, l.open };
+}
+
+/// The property "Counts": a dictionary whose numbers beat() brings up to date.
+void BroadcomBCM2712NVMe::publishCounts()
+{
+    static const char *const kNumberNames[] = { "Cleaned", "Flushed", "Ended", "Open", "Wrong", "Copied", "At Risk", "Oldest Open (ms)", "Times Over a Second",
+        "Old: Drive Silent", "Old: Not Answered", "Old: Not Delivered", "Old: Not Taken",
+        "Rescues", "Rescues: Answers Taken", "Rescues: More Time Given", "Late Beats", "Latest Beat (ms)" };
+    static_assert(sizeof(kNumberNames) / sizeof(kNumberNames[0]) == kNumbers, "one name each");
+    OSDictionary *dictionary = OSDictionary::withCapacity(kNumbers);
+    for (uint32_t i = 0; dictionary != nullptr && i < kNumbers; i++) {
+        _numbers[i] = OSNumber::withNumber(0ull, 64);
+        if (_numbers[i] != nullptr) {
+            dictionary->setObject(kNumberNames[i], _numbers[i]);
+        }
+    }
+    if (dictionary != nullptr) {
+        setProperty("Counts", dictionary);
+    }
+    OSSafeReleaseNULL(dictionary);
+}
+
+/// The property "Ages": for each kind of command how many took how long. beat() brings the numbers up to date.
+void BroadcomBCM2712NVMe::publishAges()
+{
+    static const char *const kKindNames[] = { "No Data", "Read", "Write or Trim" };
+    static_assert(sizeof(kKindNames) / sizeof(kKindNames[0]) == NVMe::Ages::kKinds, "one name each");
+    OSDictionary *all = OSDictionary::withCapacity(NVMe::Ages::kKinds);
+    for (uint32_t k = 0; all != nullptr && k < NVMe::Ages::kKinds; k++) {
+        OSDictionary *kind = OSDictionary::withCapacity(NVMe::Ages::kBins + 1);
+        for (uint32_t i = 0; kind != nullptr && i <= NVMe::Ages::kBins; i++) {
+            char name[24];
+            if (i < NVMe::Ages::kBins - 1) {
+                snprintf(name, sizeof(name), "Under %u ms", NVMe::Ages::kLimits[i]);
+            } else {
+                strlcpy(name, i == NVMe::Ages::kBins ? "Longest (us)" : "Longer", sizeof(name));
+            }
+            _ageNumbers[k][i] = OSNumber::withNumber(0ull, 64);
+            if (_ageNumbers[k][i] != nullptr) {
+                kind->setObject(name, _ageNumbers[k][i]);
+            }
+        }
+        if (kind != nullptr) {
+            all->setObject(kKindNames[k], kind);
+        }
+        OSSafeReleaseNULL(kind);
+    }
+    if (all != nullptr) {
+        setProperty("Ages", all);
+    }
+    OSSafeReleaseNULL(all);
+}
+
+/// Three reads of the drive, only while a command is old. Its registers are there: Apple's driver gives them back only in stop(), and the beats end before.
+void BroadcomBCM2712NVMe::lookAtOld(uint32_t command, uint64_t since)
+{
+    struct Drive {
+        BroadcomBCM2712NVMe *driver;
+        uint32_t command;
+        uint64_t since;
+        uint32_t identity() { return driver->_drive->extendedConfigRead32(0); }
+        uint16_t status() { return driver->_drive->extendedConfigRead16(6); }
+        uint32_t mask() { return static_cast<uint32_t>(driver->ReadRegister32(0xc)); }
+        void rest() { IOSleep(5); }
+        bool stillOpen()
+        {
+            IOInterruptState state = IOSimpleLockLockDisableInterrupt(driver->_lock);
+            const bool open = driver->_work[command].since == since;
+            IOSimpleLockUnlockEnableInterrupt(driver->_lock, state);
+            return open;
+        }
+    } drive = { this, command, since };
+    const NVMe::Held why = _drive != nullptr ? NVMe::whyHeld(drive) : NVMe::Held::count;
+    if (why != NVMe::Held::count) {
+        _held[static_cast<int>(why)]++;
+    }
+}
+
+/// Apple's own call for it, IONVMeController::SetPcieASPMState(), is only for drives behind Thunderbolt. The states below L1 stay off: this chip's controller is not set up for them.
+void BroadcomBCM2712NVMe::letLinkSleep(IOService *provider)
+{
+    uint32_t argument = 0;
+    const bool hasArgument = PE_parse_boot_argn("bcm2712-link-sleep", &argument, sizeof(argument));
+    const OSData *node = OSDynamicCast(OSData, provider->getProperty("link-sleep", gIOServicePlane));      // of the host's node, far above the drive
+    _sleepAsked = NVMe::sleepAsked(hasArgument ? &argument : nullptr, node != nullptr && node->getLength() == 4 ? static_cast<const uint32_t *>(node->getBytesNoCopy()) : nullptr);
+    if (_sleepAsked == 0) {
+        return;
+    }
+    IOPCIDevice *drive = OSDynamicCast(IOPCIDevice, provider);
+    IOService *bridge = provider->getProvider();
+    IOPCIDevice *port = bridge != nullptr ? OSDynamicCast(IOPCIDevice, bridge->getProvider()) : nullptr;
+    IOByteCount express = 0, portExpress = 0;
+    if (drive == nullptr || port == nullptr || drive->extendedFindPCICapability(kIOPCICapabilityIDPCIExpress, &express) == 0
+        || port->extendedFindPCICapability(kIOPCICapabilityIDPCIExpress, &portExpress) == 0) {
+        log("the link cannot sleep: no PCI Express capability at one of its ends");
+        return;
+    }
+    if (getProperty("Too Many Link Errors", gIOServicePlane) == nullptr) {
+        log("the link does not sleep: nobody counts its errors. BroadcomBCM2712PCIe does");
+        return;
+    }
+    const uint32_t bears = drive->extendedConfigRead32(express + 4), driveLink = drive->extendedConfigRead32(express + 0xc), portLink = port->extendedConfigRead32(portExpress + 0xc);
+    const uint32_t wanted = NVMe::bearable(_sleepAsked, bears, driveLink, portLink);
+    if (wanted != _sleepAsked) {
+        log("the drive does not bear the way back from sleep: asked for %u, %u is left (0x%x, 0x%x, 0x%x)", _sleepAsked, wanted, bears, driveLink, portLink);
+    }
+    drive->retain();                                                    // beat() may still run when Apple's driver has let go of it
+    port->retain();
+    _sleep.link = { drive, port, this, express, portExpress, kIOReturnSuccess };
+    const uint32_t states = _sleep.begin(wanted);
+    if (states != 0) {
+        log("the link sleeps when the drive has nothing to do: %s%s", states & 1 ? "L0s " : "", states & 2 ? "L1" : "");
+    } else {
+        log("the link does not sleep: asked for %u, the drive offers %u and the port %u, not on at both; setASPMState gives 0x%x%s", _sleepAsked, driveLink >> 10 & NVMe::kSleepStates,
+            portLink >> 10 & NVMe::kSleepStates, _sleep.link.result, _sleep.states != 0 ? "; ONE END STILL HAS IT ON" : "");
+    }
+    publishSleep();
+}
+
+/// The property "Link Sleep"
+void BroadcomBCM2712NVMe::publishSleep()
+{
+    static const char *const kWhy[] = { "No", "Slow Commands", "Link Errors", "Not at Both Ends" };
+    OSDictionary *dictionary = OSDictionary::withCapacity(3);
+    if (dictionary == nullptr) {
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (OSNumber *number = OSNumber::withNumber(i == 0 ? _sleepAsked : _sleep.states, 32)) {
+            dictionary->setObject(i == 0 ? "Asked" : "In Use", number);
+            number->release();
+        }
+    }
+    if (OSString *why = OSString::withCString(kWhy[static_cast<int>(_sleep.why)])) {
+        dictionary->setObject("Given Up", why);
+        why->release();
+    }
+    setProperty("Link Sleep", dictionary);
+    dictionary->release();
+}
+
+/// Every 2 s, on a work loop of its own: the counts go to the registry. The log hears only of what is wrong: counts that do not match or data at
+/// risk, once for each change, and commands under way for longer than a second, with the oldest of them. A completion that never came shows by its
+/// number and age. With the boot argument bcm2712-log=1 there is a line every minute even when all is well: a machine whose cores are all held up
+/// shows by these lines stopping; and the counts as they were when no command was under way last, if they are new, since then they must match. The
+/// log goes to the serial port, 87 us for each character: whoever ends a command must not write there: a line of
+/// 100 characters would make it 8.7 ms late.
+void BroadcomBCM2712NVMe::beat(IOTimerEventSource *timer)
+{
+    uint64_t now, oldest = 0, oldestSince = 0;
+    uint32_t open = 0, late = 0, which = 0;
+    IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+    const uint64_t stood = _pulse.begin(uptime());
+    clock_get_uptime(&now);
+    for (uint32_t i = 0; i < kCommands; i++) {
+        const uint64_t since = _work[i].since;
+        if (since == 0) {
+            continue;
+        }
+        open++;
+        uint64_t age;
+        absolutetime_to_nanoseconds(NVMe::openFor(now, since), &age);
+        late += age > NSEC_PER_SEC;
+        if (age > oldest) {
+            oldest = age;
+            oldestSince = since;
+            which = i;
+        }
+    }
+    const Counts counts = this->counts(), quiet = _quiet;
+    const NVMe::Ages ages = _ages;
+    const NVMe::Pulse pulse = _pulse;
+    const uint64_t rescues = _rescues, answersTaken = _answersTaken, moreTimes = _moreTimes;
+    IOSimpleLockUnlockEnableInterrupt(_lock, state);
+    if (stood != 0) {
+        log("this beat comes %llu ms after the one before: a standstill, or the clock jumped. %u commands open, the oldest for %llu ms", stood / NVMe::kMillisecond, open,
+            oldest / NVMe::kMillisecond);
+    }
+    _lateBeats += late != 0;
+    if (oldest >= NVMe::kOld) {
+        lookAtOld(which, oldestSince);
+    }
+    const uint64_t values[kNumbers] = { counts.cleaned, counts.flushed, counts.done, open, counts.wrong, counts.copies, counts.shared, oldest / 1000000, _lateBeats,
+        _held[0], _held[1], _held[2], _held[3], rescues, answersTaken, moreTimes, pulse.late, pulse.longest / NVMe::kMillisecond };
+    for (uint32_t k = 0; k < NVMe::Ages::kKinds; k++) {
+        for (uint32_t i = 0; i <= NVMe::Ages::kBins; i++) {
+            if (_ageNumbers[k][i] != nullptr) {
+                _ageNumbers[k][i]->setValue(i < NVMe::Ages::kBins ? ages.ended[k][i] : ages.longest[k] / 1000);
+            }
+        }
+    }
+    for (uint32_t i = 0; i < kNumbers; i++) {
+        if (_numbers[i] != nullptr) {
+            _numbers[i]->setValue(values[i]);
+        }
+    }
+    if (counts.wrong != _saidWrong || counts.shared != _saidShared) {
+        _saidWrong = counts.wrong;
+        _saidShared = counts.shared;
+        say(counts);
+    }
+    if (quiet.done != _saidDone) {                                      // stays 0 without _logsAll
+        _saidDone = quiet.done;
+        say(quiet);
+    }
+    const uint32_t states = _sleep.states;
+    const NVMe::Wake wake = _sleep.look(late != 0, linkHasErrors());
+    if (wake != NVMe::Wake::no) {
+        log("the link does not sleep any more until the next start: %s%s", wake == NVMe::Wake::slowCommands ? "commands take over a second" : "too many errors on it",
+            _sleep.states != 0 ? "; THE DRIVE DOES NOT TAKE THAT YET" : "");
+    }
+    if (wake != NVMe::Wake::no || _sleep.states != states) {
+        publishSleep();
+    }
+    if (_restDoubt.look(_restOurs, late != 0, stood != 0)) {            // now they have ended, and the drive takes commands
+        _restGivenUp = true;
+        log("the drive rests as its maker wants it until the next start: commands took over a second");
+        changeRest(NVMe::kMakersRest);
+    }
+    if (late != 0 || (_logsAll && ++_beats % 30 == 0)) {
+        log("beat: %u open, %u for over a second; the oldest, %u, for %llu ms; old so far: drive silent %llu, not answered %llu, not delivered %llu, not taken %llu", open, late, which,
+            oldest / 1000000, _held[0], _held[1], _held[2], _held[3]);
+    }
+    nextBeat(timer);
+}
+
+void BroadcomBCM2712NVMe::say(const Counts &counts)
+{
+    log("%llu commands with data cleaned, %llu of them flushed; %llu ended, %u open, %llu wrong; %llu copied, %llu at risk", counts.cleaned, counts.flushed, counts.done,
+        counts.open, counts.wrong, counts.copies, counts.shared);
+}
+
+#pragma mark - The drive's rest
+
+uint64_t BroadcomBCM2712NVMe::ProcessIdentifyData(NVMeIdentifyControllerStruct *data)
+{
+    _powerStates = NVMe::powerStates(reinterpret_cast<const uint8_t *>(data));
+    return IONVMeController::ProcessIdentifyData(data);
+}
+
+uint64_t BroadcomBCM2712NVMe::InitializeNVMe(bool polled)
+{
+    const uint64_t result = IONVMeController::InitializeNVMe(polled);
+    if (!polled && static_cast<IOReturn>(result) == kIOReturnSuccess) {         // polled: for a panic's last words
+        setRest(true);
+    }
+    return result;
+}
+
+IOReturn BroadcomBCM2712NVMe::setProperties(OSObject *properties)
+{
+    const OSDictionary *const dictionary = OSDynamicCast(OSDictionary, properties);
+    const OSNumber *const limit = dictionary != nullptr ? OSDynamicCast(OSNumber, dictionary->getObject("Drive Rest")) : nullptr;
+    if (limit == nullptr) {
+        return IONVMeController::setProperties(properties);
+    }
+    if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess) {
+        return kIOReturnNotPrivileged;
+    }
+    _restGivenUp = false;
+    return changeRest(limit->unsigned32BitValue()) ? kIOReturnSuccess : kIOReturnUnsupported;
+}
+
+/// While the drive is at work. No lock is held over the commands: they wait for the drive's power, and InitializeNVMe(), which brings that back, comes here, too. So who comes in between is seen
+/// at the end of setRest().
+bool BroadcomBCM2712NVMe::changeRest(uint32_t limit)
+{
+    IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+    _restLimit = limit;
+    _hasRestLimit = true;
+    const bool knows = _knowsMakers;
+    IOSimpleLockUnlockEnableInterrupt(_lock, state);
+    return knows && setRest(false);
+}
+
+static constexpr uint8_t kTableFeature = NVMe::kRestFeature;
+
+/// One command, sent as Apple's GetSMARTData() sends its own, and waited for. `select`, for a question: 0 the setting now, 1 the maker's. Never the bit that makes a drive keep a setting.
+IOReturn BroadcomBCM2712NVMe::restFeature(bool sets, bool waits, uint32_t select, uint64_t *table, uint32_t *word)
+{
+    IOBufferMemoryDescriptor *const memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(sets ? kIODirectionOut : kIODirectionIn) | kIOMemoryPhysicallyContiguous, PAGE_SIZE, PAGE_SIZE);
+    if (memory == nullptr) {
+        return kIOReturnNoMemory;
+    }
+    bzero(memory->getBytesNoCopy(), PAGE_SIZE);
+    if (sets) {
+        memcpy(memory->getBytesNoCopy(), table, NVMe::kRestTableSize);
+    }
+    IOReturn result = memory->prepare();
+    if (result != kIOReturnSuccess) {
+        memory->release();
+        return result;
+    }
+    AppleNVMeRequest *const request = reinterpret_cast<AppleNVMeRequest *>(GetRequest(waits ? 1 : 3, 0));      // 3 as Apple's own in InitializeNVMe(), where nobody may wait for the drive's power
+    if (request == nullptr) {
+        result = kIOReturnNoResources;
+    } else {
+        if (sets) {
+            request->BuildCommandSetFeaturesCommon(kTableFeature);
+            request->field<uint32_t>(AppleNVMeRequest::kWord11) = *word;
+        } else {
+            request->BuildCommandGetFeatures(kTableFeature);
+        }
+        request->field<uint32_t>(AppleNVMeRequest::kWord10) = kTableFeature | (sets ? 0 : select << 8);
+        result = request->setMemoryDescriptor(memory, false);
+        if (result == kIOReturnSuccess) {
+            request->field<IOMemoryDescriptor *>(AppleNVMeRequest::kMemory) = memory;
+            result = request->prepare(0, NVMe::kRestTableSize, true, true);
+            if (result == kIOReturnSuccess) {
+                result = request->GenerateIOVMSegments(0, NVMe::kRestTableSize);
+                if (result == kIOReturnSuccess) {
+                    request->field<IOService *>(AppleNVMeRequest::kOwner) = this;
+                    result = ProcessSyncNVMeRequest(request);
+                    if (result == kIOReturnSuccess && !sets) {
+                        *word = request->field<uint32_t>(AppleNVMeRequest::kAnswer);
+                    }
+                }
+                request->complete(true, true);
+            }
+        }
+        ReturnRequest(request);
+    }
+    memory->complete();
+    if (result == kIOReturnSuccess && !sets) {
+        memcpy(table, memory->getBytesNoCopy(), NVMe::kRestTableSize);
+    }
+    memory->release();
+    return result;
+}
+
+/// `isReset`: at the start, and when its power comes back, the drive has its maker's table again, so it is asked for that first. (After an error Apple's driver resets nothing: it gives the drive up.) Whatever fails here: the drive works as it did without this.
+bool BroadcomBCM2712NVMe::setRest(bool isReset)
+{
+    const NVMe::PowerStates &states = _powerStates;
+    if (!states.goesByItself) {
+        if (isReset) {
+            setProperty("Drive's Rest", "the drive has no table for it, nothing is set");
+            if (_logsAll) {
+                log("the drive has no table for its rest: %u power states, nothing is set", states.count);
+            }
+        }
+        return false;
+    }
+    uint64_t makers[NVMe::kPowerStates], table[NVMe::kPowerStates], now[NVMe::kPowerStates];
+    uint32_t word = 0;
+    if (isReset) {
+        const IOReturn result = restFeature(false, false, 0, makers, &word);
+        if (result != kIOReturnSuccess) {
+            log("the drive does not tell its table for its rest: %x", result);
+            return false;
+        }
+        IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+        memcpy(_makersTable, makers, sizeof(makers));
+        _makersRests = (word & 1) != 0;
+        _knowsMakers = true;
+        _restOurs = false;
+        if (!_hasRestLimit) {
+            _restLimit = NVMe::kUsualRest;
+            PE_parse_boot_argn("bcm2712-drive-rest", &_restLimit, sizeof(_restLimit));
+            _hasRestLimit = true;
+        }
+        IOSimpleLockUnlockEnableInterrupt(_lock, state);
+    }
+    bool again;
+    do {
+        IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+        const uint32_t limit = _restLimit;
+        const bool rests = _makersRests, was = _restOurs;
+        memcpy(makers, _makersTable, sizeof(makers));
+        IOSimpleLockUnlockEnableInterrupt(_lock, state);
+        const bool ours = limit != NVMe::kMakersRest && NVMe::restTable(states, limit, table) != 0;
+        if (!ours) {
+            memcpy(table, makers, sizeof(table));
+        }
+        if (ours || was) {                              // else the maker's is there already, and stays
+            word = ours || rests;
+            const IOReturn result = restFeature(true, !isReset, 0, table, &word);
+            if (result != kIOReturnSuccess) {
+                log("the drive does not take another table for its rest: %x", result);
+                return false;
+            }
+        }
+        const IOReturn result = restFeature(false, !isReset, 0, now, &word);
+        if (result != kIOReturnSuccess) {
+            log("the drive does not tell what it has set for its rest: %x", result);
+            return false;
+        }
+        if (memcmp(now, table, sizeof(now)) != 0 || (word & 1) != (ours || rests)) {
+            log("the drive has another table for its rest than the one it was given");
+        }
+        state = IOSimpleLockLockDisableInterrupt(_lock);
+        _restOurs = ours;
+        again = _restLimit != limit;
+        IOSimpleLockUnlockEnableInterrupt(_lock, state);
+        publishRest(now, (word & 1) != 0, limit, ours);
+    } while (again);
+    return true;
+}
+
+/// The drive's states, the maker's table and the one in use go to the log and to the registry
+void BroadcomBCM2712NVMe::publishRest(const uint64_t *table, bool isOn, uint32_t limit, bool ours)
+{
+    OSDictionary *const dictionary = OSDictionary::withCapacity(6);
+    if (dictionary == nullptr) {
+        return;
+    }
+    const auto put = [dictionary](const char *name, const char *text) {
+        if (OSString *const string = OSString::withCString(text)) {
+            dictionary->setObject(name, string);
+            string->release();
+        }
+    };
+    const auto describe = [](const uint64_t *of, bool on, char *text, size_t size) {
+        size_t used = 0;
+        text[0] = 0;
+        for (uint32_t i = 0; on && i < NVMe::kPowerStates && used < size; i++) {
+            if (NVMe::restState(of[i]) != 0) {
+                used += static_cast<size_t>(snprintf(text + used, size - used, "%s%u to %u after %u ms", used != 0 ? ", " : "", i, NVMe::restState(of[i]), NVMe::restAfter(of[i])));
+            }
+        }
+        if (used == 0) {
+            strlcpy(text, "none", size);
+        }
+    };
+    char text[256];
+    size_t used = 0;
+    text[0] = 0;
+    for (uint32_t i = 0; i < _powerStates.count && used < sizeof(text); i++) {
+        const NVMe::PowerState &state = _powerStates.state[i];
+        used += static_cast<size_t>(snprintf(text + used, sizeof(text) - used, "%s%u%s %u/%u us", i != 0 ? ", " : "", i, state.rests ? " rests" : "", state.in, state.back));
+    }
+    put("Power States", text);
+    if (_logsAll) {
+        log("the drive's power states, way in/back: %s", text);
+    }
+    describe(_makersTable, _makersRests, text, sizeof(text));
+    put("Maker's Table", text);
+    if (_logsAll) {
+        log("the maker's table for its rest: %s", text);
+    }
+    describe(table, isOn, text, sizeof(text));
+    put("Table", text);
+    if (ours) {
+        log("the drive's rest, at most %u us in or back: %s", limit, text);
+    } else {
+        log("the drive's rest as the maker wants it: %s", text);
+    }
+    put("Made By", ours ? "this driver" : "the drive's maker");
+    if (OSNumber *const number = OSNumber::withNumber(limit, 32)) {
+        dictionary->setObject("Limit (us)", number);
+        number->release();
+    }
+    if (_restGivenUp) {
+        put("Given Up", "commands took over a second");
+    }
+    setProperty("Drive's Rest", dictionary);
+    dictionary->release();
+}
+
+#pragma mark - The partition with the Pi's firmware
+
+OSDefineMetaClassAndStructors(BroadcomBCM2712NVMeFirmware, IOService)
+
+IOService *BroadcomBCM2712NVMeFirmware::probe(IOService *provider, SInt32 *)
+{
+    constexpr const char *kMark = "autodiskmount";      // diskarbitrationd looks for it at the partition and above
+    IOMedia *const media = OSDynamicCast(IOMedia, provider);
+    uint32_t mounts = 0, external = 0;
+    PE_parse_boot_argn("bcm2712-firmware-mounts", &mounts, sizeof(mounts));
+    PE_parse_boot_argn("bcm2712-nvme-external", &external, sizeof(external));
+    if (media == nullptr || mounts != 0 || external != 0 || media->getProperty(kMark) != nullptr) {
+        return nullptr;
+    }
+    IOService *above = media;
+    while (above != nullptr && OSDynamicCast(BroadcomBCM2712NVMe, above) == nullptr) {
+        above = above->getProvider();
+    }
+    const uint64_t block = media->getPreferredBlockSize();
+    if (above == nullptr || block < 512 || block > 65536 || media->getSize() < block) {
+        return nullptr;
+    }
+    IOBufferMemoryDescriptor *first = IOBufferMemoryDescriptor::withCapacity(block, kIODirectionIn);
+    if (first != nullptr && media->open(this, 0, kIOStorageAccessReader)) {
+        UInt64 got = 0;
+        const IOReturn result = media->read(this, 0, first, nullptr, &got);
+        media->close(this);
+        if (result == kIOReturnSuccess && got == block && NVMe::isFirmware(static_cast<const uint8_t *>(first->getBytesNoCopy()))) {
+            media->setProperty(kMark, kOSBooleanFalse);
+            log("the partition with the Pi's firmware is not mounted by itself");
+        }
+    }
+    OSSafeReleaseNULL(first);
+    return nullptr;
+}
