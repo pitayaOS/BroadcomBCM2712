@@ -57,7 +57,7 @@ For No Speaker only this kext, Apple's `com.apple.iokit.IOAudioFamily`, and the 
 
 ### The node
 
-It stands at the root of the tree, not under `arm-io`. The tree in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) does not have it. Both ports are always in it, HDMI 0 first. For a Pi with a D0 chip:
+It stands at the root of the tree, not under `arm-io`. The trees for macOS in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) have it already: add it only to a tree that has none, never twice. Both ports are always in it, HDMI 0 first. For a Pi with a D0 chip:
 
 ```
 sound {

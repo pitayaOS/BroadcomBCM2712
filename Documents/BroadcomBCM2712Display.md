@@ -99,9 +99,9 @@ On a C1 chip, with copies, at 1920 x 1080, a copy of what has changed takes abou
 
 There is no node for the ports themselves.
 
-**Add `vram` for a D0 chip with planckBoot:** `reg = <0x0 0x0 0x10000000>`. The third cell is the length, here 256 MiB: 64 MiB or more, a multiple of 16 KiB, and at most a quarter of the memory above the first GiB. [planckBoot](https://github.com/pitayaOS/planckBoot) fills in the address, the end of the memory, and gives the kernel only what is before it. On a C0 or C1 chip, or if the length is not possible, it takes the node out, and its serial line says so. Without the node every picture is copied, which is slower, most of all at 3840 x 2160.
+**`vram` for a D0 chip with planckBoot:** [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) has it switched on in `rpi5-macos.dts`, and in `rpi5.dts` and `rpi5-spi-nvram.dts` as a line to switch on; [Using.md](https://github.com/pitayaOS/DeviceTrees/blob/main/Using.md#memory-for-pictures) there says how. Never have it twice. It says `reg = <0x0 0x0 0x10000000>`. The third cell is the length, here 256 MiB: 64 MiB or more, a multiple of 16 KiB, and at most a quarter of the memory above the first GiB. [planckBoot](https://github.com/pitayaOS/planckBoot) fills in the address, the end of the memory, and gives the kernel only what is before it. On a C0 or C1 chip, or if the length is not possible, it takes the node out, and its serial line says so. Without the node every picture is copied, which is slower, most of all at 3840 x 2160.
 
-**Never add it with a loader that does not keep this memory out:** two sides would write to the same place, which can damage data or stop macOS.
+**Never have it with a loader that does not fill in the address and keep this memory out:** two sides would write to the same place, which can damage data or stop macOS. With an address that is still 0 macOS does not start; another wrong one is not noticed.
 
 With another loader that keeps memory out, the first two cells of `reg` are the address, low half first. For a Pi with 8 GiB, take the last 256 MiB: `<0xf0000000 0x1 0x10000000>`. Other places and other sizes of memory are experimental. A picture of 3840 x 2160 takes 33 MB. macOS has three, and three more for a moment when the mode changes. What does not fit is copied, which is right but slower.
 

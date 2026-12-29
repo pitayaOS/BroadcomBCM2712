@@ -23,7 +23,7 @@
 | `BroadcomBCM2712HEVC` | `BroadcomBCM2712IOMMU`, `BroadcomBCM2712Watchdog`, and its helper |
 | `BroadcomBCM2712Sound` | for sound over HDMI: `BroadcomBCM2712Display` with its own ports, and `BroadcomBCM2712Watchdog` |
 | `BroadcomBCM2712Display` | for monitors that come and go: `BroadcomBCM2712Watchdog` |
-| every one of them | its node in the device tree, but for the NVMe driver and `NVMeStubs`. [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) has the nodes of all drivers but `sound`, which is on [its page](BroadcomBCM2712Sound.md), and `vram`, see [Display](BroadcomBCM2712Display.md#the-nodes). `DeviceTree/` here has most of them, for a tree of your own; `firmware`, for Mailbox, Clocks, Display and the video decoder, is only in `raspberrypi/bcm2712.dtsi` there. Look first, and add none twice |
+| every one of them | its node in the device tree, but for the NVMe driver and `NVMeStubs`. [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) has the nodes of all drivers. `vram`, memory for the display's pictures, is switched on only in its `rpi5-macos.dts`, see [Display](BroadcomBCM2712Display.md#the-nodes). `DeviceTree/` here has most of them, for a tree of your own; `firmware`, for Mailbox, Clocks, Display and the video decoder, is only in `raspberrypi/bcm2712.dtsi` there. Look first, and add none twice |
 
 What a driver wants from the kernel beyond Apple's own is on its page. The kexts are built for arm64e, as Apple's are, and have instructions for pointer authentication that the Pi's processor lacks: the [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu) replaces them.
 
@@ -38,7 +38,7 @@ With a macOS that runs go one step at a time. For each, make `macos.img` anew, c
 1. `BroadcomBCM2712Mailbox`, which only reads.
 2. `BroadcomBCM2712Clocks`. Have a working fan or cooler first: the full clocks are on by themselves. The Pi's fan turns only with `RP1` and `RP1Fan`.
 3. `BroadcomBCM2712GPIO`, then `BroadcomBCM2712UART`. planckBoot puts the right `pin-layout` into the tree of DeviceTrees; in a tree of your own write `c0` or `d0`.
-4. `BroadcomBCM2712Display`. It needs no boot argument. Keep a way to go back to the collection before without a screen. Then `BroadcomBCM2712Sound`. For a D0 chip add the nodes [`vram`](BroadcomBCM2712Display.md#the-nodes) and [`sound`](BroadcomBCM2712Sound.md#the-node) to macOS's tree.
+4. `BroadcomBCM2712Display`. It needs no boot argument. Keep a way to go back to the collection before without a screen. Then `BroadcomBCM2712Sound`. For a D0 chip macOS's tree has to have [`sound`](BroadcomBCM2712Sound.md#the-node) and, only with planckBoot, [`vram`](BroadcomBCM2712Display.md#the-nodes).
 5. `BroadcomBCM2712IOMMU` and `BroadcomBCM2712HEVC` together, after their helper is installed. They need no boot argument: the decoder is touched only when macOS is up and the helper has come. [BroadcomBCM2712HEVC](BroadcomBCM2712HEVC.md) says how to look first.
 
 ## Boot arguments
