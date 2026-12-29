@@ -20,10 +20,10 @@ macOS on a Raspberry Pi 5 starts from one file that holds the kernel and all its
 Tools/build.sh
 Tools/collection.sh <kernel> ~/pi.kc                                               # all of this project's drivers
 Tools/collection.sh <kernel> ~/pi.kc --without NVMe --without PCIe                 # without a drive
-Tools/collection.sh <kernel> ~/pi.kc --kext ~/RP1/build/xcode/Build/Products/Release/RP1.kext com.apple.driver.watchdog
+Tools/collection.sh <kernel> ~/pi.kc --kext ~/RP1/build/xcode/Build/Products/Release/RP1.kext
 ```
 
-`--kext` takes further kexts, for example those of [RP1](https://github.com/pitayaOS/RP1). A plain name is the identifier of one of Apple's kexts in the KDK; what it needs comes along. **A whole macOS needs many more of Apple's kexts than this script puts in by itself**: file systems, networking, security, graphics. Which ones is not described here yet. While it works, everything lies in `<output>.work`, which goes at the end. At the first thing that is wrong it stops with a message and leaves no collection behind. If there is already something at `<output>` it does not begin: nothing is replaced.
+`--kext` takes further kexts, for example those of [RP1](https://github.com/pitayaOS/RP1). A plain name after them is the identifier of one of Apple's kexts in the KDK; what it needs comes along, as Apple's `com.apple.driver.watchdog` does with BroadcomBCM2712Watchdog. **A whole macOS needs many more of Apple's kexts than this script puts in by itself**: file systems, networking, security, graphics. Which ones is not described here yet. While it works, everything lies in `<output>.work`, which goes at the end. At the first thing that is wrong it stops with a message and leaves no collection behind. If there is already something at `<output>` it does not begin: nothing is replaced.
 
 **It refuses `BroadcomBCM2712PCIe` without `BroadcomBCM2712NVMe`.** Apple's own NVMe driver would then take the drive, and data on it could be damaged ([why](BroadcomBCM2712NVMe.md)).
 

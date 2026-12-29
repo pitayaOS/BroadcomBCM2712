@@ -1,0 +1,8 @@
+// Copyright 2026 Alex Garcia
+// SPDX-License-Identifier: Apache-2.0
+        // The watchdog, for BroadcomBCM2712Watchdog.kext, which maps the registers itself. In a simulator without them add `no-hardware;`.
+        wdt {
+            name = "wdt";
+            compatible = "brcm,bcm2712-pm";
+            reg = <0x7d200000 0x0 0x1000 0x0>;
+        };

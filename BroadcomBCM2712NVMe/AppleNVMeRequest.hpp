@@ -24,7 +24,9 @@ public:
 
     static constexpr uintptr_t kOwner = 0xa0;           ///< ProcessSyncNVMeRequest() retains it for so long
     static constexpr uintptr_t kAnswer = 0xac;          ///< The first 32 bits of the drive's answer
+    static constexpr uintptr_t kQueue = 0xb6;           ///< 16 bits; 0 is the administrator's, as each BuildCommand...() for him says
     static constexpr uintptr_t kMemory = 0xc0;
+    static constexpr uintptr_t kWord0 = 0x128;          ///< Of the command: its number in the lowest 8 bits
     static constexpr uintptr_t kWord10 = 0x150, kWord11 = 0x154;                ///< Of the command
 
     template <class Type> Type &field(uintptr_t at) { return *reinterpret_cast<Type *>(reinterpret_cast<uintptr_t>(this) + at); }

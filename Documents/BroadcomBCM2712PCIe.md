@@ -16,6 +16,7 @@ For a drive you also need [BroadcomBCM2712NVMe](BroadcomBCM2712NVMe.md). **Never
 |---|---|
 | The whole set-up, whether the firmware has used the lane before or not | on a Pi, with a C1 and with a D0 chip |
 | macOS runs from an NVMe drive, at generation 2 | on a Pi, C1 and D0, with three different drives |
+| This version, 1.0.0d8, under load | on 28 December 2026 on two Pis, C1 and D0, an hour each, together with BroadcomBCM2712NVMe 1.0.0d14: 832 GB, no error |
 | Generation 1 | on a Pi with a C1 chip |
 | Generation 3, and changes between 3 and 2 while macOS runs | on a Pi with a C1 chip. Not tried with a D0 |
 | A link that does not come up is tried again | only by unit tests. We know of no start on a Pi that needed it |
@@ -40,7 +41,7 @@ It is `DeviceTree/pcie1.dtsi`. It belongs at the top of the device tree, not bel
 |---|---|
 | `compatible` | `brcm,bcm2712-pcie` |
 | `registers` | The controller's address and size: 0x10_0011_0000, 0xa000 |
-| `ranges` | The kind of address (0x2000000: 32 bits, not prefetchable), the address on the bus, the processors' address, the size. Here 64 MiB at 0x3c00_0000 on the bus, which processors reach at 0x18_0000_0000. **One range only:** a second one would be offered to devices, but gets no window |
+| `ranges` | The kind of address (0x2000000: 32 bits, not prefetchable), the address on the bus, the processors' address, the size. Here 64 MiB at 0x3c00_0000 on the bus, which processors reach at 0x18_0000_0000. **One range only:** the driver opens one window, and does not start if there are more |
 | `interrupts` | INTA to INTD: INTID 251 to 254 (SPI 219 to 222) of the interrupt controller, the GIC; INTID = SPI + 32. Four cells each: the INTID, then `0x1 0x80 0x0` for a level |
 | `interrupt-parent` | The GIC's `AAPL,phandle` in **your** tree; 2 is ours |
 | `max-link-speed` | Optional: `<1>`, `<2>` or `<3>`. Without it, 2 |

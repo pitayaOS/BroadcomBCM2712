@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # collection.sh <kernel> <output> [--without <driver>]... [--kext <path>]... [bundle id...]: a kernel collection for the Raspberry Pi 5
 #   <kernel>    kernel.development.bcm2712 of the XNU for the Pi 5. The file itself is not changed
-#   --without   leave one of this project's drivers out: Clocks, GPIO, Mailbox, NVMe, PCIe or UART. PCIe without NVMe is refused
+#   --without   leave one of this project's drivers out: Clocks, GPIO, Mailbox, NVMe, PCIe, UART or Watchdog. PCIe without NVMe is refused
 #   --kext      a kext of your own, or of another project, such as RP1's
 #   bundle id   further kexts of Apple's, out of the KDK. What they need comes along
 # Build the kexts first: Tools/build.sh. Needs Apple's Kernel Debug Kit for macOS 26.5 (25F71), at its usual place or in $KDK. No root, nothing is installed or loaded, and
@@ -20,7 +20,7 @@ kdk="${KDK:-/Library/Developer/KDKs/KDK_26.5_25F71.kdk}"; apple="$kdk/System/Lib
 case "$out" in "$kdk"*|/System/*|/Library/*) stop "not into $out";; esac
 [ ! -e "$out" ] && [ ! -L "$out" ] || stop "$out is there already: nothing is replaced. Give another name, and keep the collection that worked last"
 
-ours=(Clocks GPIO Mailbox NVMe PCIe UART); kexts=(); ids=(com.apple.kec.corecrypto)
+ours=(Clocks GPIO Mailbox NVMe PCIe UART Watchdog); kexts=(); ids=(com.apple.kec.corecrypto)
 while [ $# -gt 0 ]; do
     case "$1" in
         --without) [ $# -ge 2 ] || usage; left=(); for d in "${ours[@]}"; do [ "$d" = "$2" ] || left+=("$d"); done
@@ -39,7 +39,8 @@ hasPCIe=; hasNVMe=; case "$names" in *" io.xcr.BroadcomBCM2712PCIe "*) hasPCIe=y
 
 work="$out.work"; mkdir -p "$(dirname "$out")"; [ ! -e "$work" ] || stop "$work is there already: from a run that was ended? Look at it, then delete it"
 mkdir "$work"
-clean() { local r=$?; trap - EXIT; hdiutil detach "$work/mnt" > /dev/null 2>&1 || true; if mount | grep -qF " on $work/mnt "; then echo "still mounted: $work/mnt" >&2; else rm -rf "$work"; fi; exit $r; }
+# Not grep -q: it ends at its first match, mount dies of the closed pipe, and with pipefail that is "not mounted". And rm -x stays out of whatever is mounted there all the same
+clean() { local r=$?; trap - EXIT; hdiutil detach "$work/mnt" > /dev/null 2>&1 || true; if mount | grep -F " on $work/mnt " > /dev/null; then echo "still mounted: $work/mnt" >&2; else rm -rfx "$work"; fi; exit $r; }
 trap clean EXIT
 mkdir -p "$work/kexts" "$work/mnt" "$work/kdk"
 extensions="$apple"

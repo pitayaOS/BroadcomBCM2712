@@ -18,7 +18,14 @@
 
 namespace NVMe {
 
-enum class Kind : uint8_t { noData, read, write, count };       ///< No data: a flush, as a rule. Write: also a trim, whose list goes to the drive
+/// No data: a flush, as a rule. Write: also a trim, whose list goes to the drive. Admin: all that goes to the administrator's queue, which has numbers of its own for commands; up to 1.0.0d10 a log page counted as a read
+enum class Kind : uint8_t { noData, read, write, admin, count };
+
+/// `queue`: the number of the queue that the command goes to. `bytes`: of its data
+constexpr Kind kindOf(uint16_t queue, uint64_t bytes, bool toMemory)
+{
+    return queue == 0 ? Kind::admin : bytes == 0 ? Kind::noData : toMemory ? Kind::read : Kind::write;
+}
 
 /// Counts of the commands that have ended. The last bin has all from 1100 ms on.
 struct Ages {

@@ -61,6 +61,33 @@ struct Cached {
     }
 };
 
+/// What the kernel's description of memory is to the driver: bytes that follow each other for it, in pages of 4 KiB that lie anywhere. What the driver asks for happens in the model's cache
+struct Described {
+    Cached &cached;
+    std::vector<uint64_t> pages;                        ///< Where each is in memory
+    uint64_t skipped, size;                             ///< So many bytes of the first page are not in it
+    int held = 0;
+    unsigned wrong = 0;                                 ///< Asked for something else than the two, for bytes that are not in it, or when nobody held it
+
+    uint64_t place(uint64_t offset) const { return pages.at((skipped + offset) / 4096) + (skipped + offset) % 4096; }
+    void write(uint64_t offset, uint8_t value) { cached.write(place(offset), value); }
+    uint8_t read(uint64_t offset) { return cached.read(place(offset)); }
+    void mischief() { for (uint64_t page : pages) { cached.mischief(page, page + 4096); } }
+    void retain() { held++; }
+    void release() { held--; }
+    void performOperation(uint32_t what, uint64_t offset, uint64_t length)
+    {
+        wrong += held <= 0 || (what != 1 && what != 2) || length == 0 || offset + length > size;
+        for (uint64_t at = offset; at < offset + length && at < size; at += 64 - place(at) % 64) {        // line by line
+            if (what == 1) {                            // kIOMemoryIncoherentIOFlush in the kernel's IOMemoryDescriptor.h
+                cached.flush(place(at), place(at) + 1);
+            } else if (what == 2) {                     // kIOMemoryIncoherentIOStore
+                cached.clean(place(at), place(at) + 1);
+            }
+        }
+    }
+};
+
 } // namespace
 
 @interface CareTests : XCTestCase
@@ -132,6 +159,85 @@ struct Cached {
     XCTAssertGreaterThan([self faultsWith:[](Plan) { return Plan::none; } toMemory:false shared:false], 0);
     XCTAssertGreaterThan([self faultsWith:[](Plan) { return Plan::none; } toMemory:true shared:false], 0);
     XCTAssertGreaterThan([self faultsWith:[](Plan) { return Plan::clean; } toMemory:true shared:false], 0);
+}
+
+/// Whole commands as the driver has them, by its own operations: for a part of the callers' memory, or for the kernel's copy of that part. `offset` is where the part begins
+- (int)faultsOfCommands:(bool)toMemory copied:(bool)copied offset:(uint64_t)offset length:(uint64_t)length
+{
+    struct Work { Described *memory; uint64_t offset, length; };
+    int faults = 0;
+    for (unsigned round = 0; round < 12; round++) {
+        Cached m(32 * 4096);
+        m.random.seed(unsigned(offset * 10 + length + round));
+        Described callers { m, { 0x7000, 0x3000, 0x12000, 0x5000, 0x4000, 0x1a000 }, copied ? 20u : 0u, 6 * 4096 - 20 }, copy { m, { 0xb000, 0x9000, 0x1c000, 0x16000 }, 0, (length + 4095) / 4096 * 4096 };
+        const auto old = [&](uint64_t at) { return uint8_t(at * 7 + at / 4096 + round); };
+        const auto fresh = [&](uint64_t at) { return uint8_t(at * 13 + at / 4096 + 5 + round); };
+        for (uint64_t at = 0; at < callers.size; at++) {
+            callers.write(at, old(at));
+        }
+        if (copied) {                                                           // by the kernel, also where the drive is to write
+            for (uint64_t at = 0; at < length; at++) {
+                copy.write(at, callers.read(offset + at));
+            }
+        }
+        Described &used = copied ? copy : callers;
+        const uint64_t start = copied ? 0 : offset;
+        used.mischief();
+
+        Work work = { nullptr, offset, length };
+        const bool isCopy = NVMe::choose(work, &used, &callers);
+        const Plan plan = NVMe::plan(toMemory, used.place(start), used.place(start + length - 1) + 1, length);
+        used.retain();
+        const Plan cleaned = NVMe::clean(work, plan);
+        faults += isCopy != copied || cleaned != plan;
+        std::vector<uint8_t> disk(length);
+        for (uint64_t at = 0; at < length; at++) {                              // the drive at work, a part at a time
+            if (at % 512 == 0) {
+                used.mischief();
+            }
+            uint8_t &byte = m.memory[used.place(start + at)];
+            toMemory ? void(byte = fresh(at)) : void(disk[at] = byte);
+        }
+        used.mischief();
+        const bool right = NVMe::flushAnd(work, cleaned, [&] {                  // the caller looks as soon as it hears of the end
+            bool right = used.held == 0;
+            used.mischief();
+            for (uint64_t at = 0; copied && toMemory && at < length; at++) {
+                callers.write(offset + at, copy.read(at));
+            }
+            for (uint64_t at = 0; at < callers.size; at++) {
+                const bool isNew = toMemory && at >= offset && at < offset + length;
+                right = right && callers.read(at) == (isNew ? fresh(at - offset) : old(at));
+            }
+            for (uint64_t at = 0; !toMemory && at < length; at++) {
+                right = right && disk[at] == old(offset + at);
+            }
+            return right;
+        });
+        faults += !right || callers.wrong + copy.wrong != 0 || callers.held != 0;
+    }
+    return faults;
+}
+
+/// The driver's own operations on the caches. No machine shows them: QEMU's drive sees the caches, and the driver's counts say only what it meant to do
+- (void)testTheDriversOwnOperations
+{
+    for (bool toMemory : { false, true }) {
+        for (uint64_t offset : { 0, 1536, 8192 }) {                             // also within a page, as a program may read into the middle of one
+            for (uint64_t length : { 512, 516, 4096, 8192, 12288 }) {           // 516: a line is shared at the end, and is flushed all the same. Nobody writes to its other bytes here, so all must be right
+                XCTAssertEqual([self faultsOfCommands:toMemory copied:false offset:offset length:length], 0, @"offset %llu, %llu bytes, %s memory", offset, length, toMemory ? "to" : "from");
+                XCTAssertEqual([self faultsOfCommands:toMemory copied:true offset:offset + 4 length:length], 0, @"copied: offset %llu, %llu bytes, %s memory", offset + 4, length, toMemory ? "to" : "from");
+            }
+        }
+    }
+}
+
+/// A command without data, such as a flush of the drive's: nothing is asked for, and its caller hears of the end all the same
+- (void)testACommandWithoutData
+{
+    struct Work { Described *memory; uint64_t offset, length; } work = { };
+    XCTAssertEqual(NVMe::clean(work, Plan::none), Plan::none);
+    XCTAssertEqual(NVMe::flushAnd(work, Plan::none, [] { return 2712; }), 2712);
 }
 
 /// Why a shared line is counted and reported: nothing that is done to it helps.

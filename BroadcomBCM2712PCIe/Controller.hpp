@@ -55,6 +55,10 @@ constexpr uint32_t kOutboundWindows = 4, kInboundWindows = 9;
 constexpr uint64_t kMiB = 1 << 20;
 
 /// `size` bytes: at `cpu` for processors and memory, at `bus` for devices
+/// Whether the node's `ranges`, so many bytes long, says what this driver can do: whole entries of seven cells, and on a BCM2712 a single one. The driver opens one window for processors, the first entry's; a device that
+/// got its addresses out of a second one would never be reached. With `isBlock`, QEMU's host, all of them are open already
+constexpr bool areRangesUsable(uint32_t bytes, bool isBlock) { return bytes != 0 && bytes % 28 == 0 && (isBlock || bytes == 28); }
+
 struct Window {
     uint64_t cpu = 0, bus = 0, size = 0;
 
@@ -158,8 +162,9 @@ public:
 
     /// The whole controller from the state in which a firmware may leave it, also one that has never touched it, as EDK2's PcieInitRc() does
     /// for the Raspberry Pi 5: the drive in reset, the PHY on with a 54 MHz reference, the bus's settings, devices reach all memory at its own
-    /// addresses through BAR2, processors reach devices through `window`, then the drive out of reset and the link. Every register is read back;
-    /// the first that is not as written ends it, with the drive in reset.
+    /// addresses through BAR2, processors reach devices through `window`, then the drive out of reset and the link. What set() writes and
+    /// the windows are read back; the first that is not as written ends it, with the drive in reset. Not so the PHY's registers, whose answer is the
+    /// link, and the interrupts' masks, which have registers of their own to set and to clear.
     ///
     /// `memory`: what the kernel may give devices to reach, all of its pages. `speed`: the highest generation that the link may use.
     /// The firmware uses 2. After a failure it can be called again with a lower speed. Above 2 the drive must also answer.

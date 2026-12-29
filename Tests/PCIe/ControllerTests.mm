@@ -40,6 +40,13 @@ struct Model {
     bool needsPhyOff = false, phyWasOff = false;                ///< No link until the PHY has been off after a try
     bool phyByFirmware = true;                                  ///< Else the PHY works only once it is on and has its settings
     std::vector<std::pair<uint32_t, uint32_t>> phy;             ///< What went to it through MDIO
+    // The PHY's waits, in microseconds. EDK2's code has 100 each time and does not say what for; whether a real PHY needs all of them is not known, so whoever takes one out has to say why here
+    uint32_t spun = 0;                                          ///< Of the millisecond that has begun
+    uint64_t heldSince = 0, phyOnSince = 0, phyToldAt = 0;      ///< The drive went into reset; the PHY was switched on; its last setting. 0: before all this, or never
+    bool tooSoon(uint64_t since) const { return since != 0 && micros() < since + 100; }
+    static constexpr uint64_t kTakes = 35;
+    uint64_t micros() const { return now * 1000ull + spun; }
+    bool phyBusy() const { return (get(0x4304) & (1u << 27)) != 0 || (phyToldAt != 0 && micros() < phyToldAt + kTakes); }    ///< With the last setting; 35: more than one look, and well within the driver's patience
     bool powered = true;                                        ///< Out of reset: else every register reads 0 and takes nothing
     unsigned asked = 0;                                         ///< Requests to the drive
 
@@ -58,8 +65,8 @@ struct Model {
         if (!powered) {
             return 0;
         }
-        if (offset == 0x1104) {                                 // done at once, but only with the PHY on
-            return get(offset) & ((get(0x4304) & (1u << 27)) ? ~0u : 0x7fffffffu);
+        if (offset == 0x1104) {                                 // done soon, but only with the PHY on
+            return get(offset) & (phyBusy() ? ~0u : 0x7fffffffu);
         }
         if (!hasDrive) {
             return get(offset);
@@ -153,8 +160,19 @@ struct Surroundings {
         if (!model->powered) {
             return;
         }
+        const uint32_t before = model->get(offset);
         if (offset == 0x1104 && (value & 0x80000000) && !(model->get(0x4304) & (1u << 27))) {
+            model->faults += model->phyBusy() || model->tooSoon(model->phyOnSince);         // before the PHY has taken the last one, or is ready at all
             model->phy.emplace_back(model->get(0x1100) & 0xffff, value & 0xffff);
+            model->phyToldAt = model->micros();
+        }
+        if (offset == 0x4304 && !(value & (1u << 27))) {
+            model->faults += model->tooSoon(model->heldSince);                              // the drive has to be in reset for a while first
+            model->phyOnSince = before & (1u << 27) ? model->micros() : model->phyOnSince;
+        }
+        model->faults += offset == 0x184c && model->phyToldAt != 0 && model->tooSoon(model->phyToldAt + Model::kTakes);     // its clock's period, before it has settled with what it took
+        if (offset == 0x4064 && !(value & 4) && (before & 4)) {
+            model->heldSince = model->micros();
         }
         if (offset == 0x4064 && (value & 4) && !(model->get(offset) & 4)) {
             model->outOfReset = model->now;
@@ -188,7 +206,12 @@ struct Surroundings {
         model->writes.emplace_back(offset, value);
     }
     void sleep(uint32_t milliseconds) { model->now += milliseconds; }
-    void delay(uint32_t microseconds) { model->now += microseconds / 1000; }
+    void delay(uint32_t microseconds)
+    {
+        model->spun += microseconds;
+        model->now += model->spun / 1000;
+        model->spun %= 1000;
+    }
     void wrote(uint32_t, uint32_t, uint32_t, uint32_t) { }
 };
 
@@ -254,6 +277,14 @@ using PCIe::Window;
             XCTAssertEqual(m.model.written.size(), 4u);
             XCTAssertEqual(m.model.faults, 0u);
         }
+    }
+}
+
+- (void)testHowManyRangesTheNodeMayHave
+{
+    for (uint32_t bytes = 0; bytes <= 120; bytes++) {
+        XCTAssertEqual(PCIe::areRangesUsable(bytes, false), bytes == 28, @"%u", bytes);
+        XCTAssertEqual(PCIe::areRangesUsable(bytes, true), bytes == 28 || bytes == 56 || bytes == 84 || bytes == 112, @"%u", bytes);
     }
 }
 

@@ -1,6 +1,6 @@
 # Credits
 
-What the drivers know about the hardware comes from the documents and sources below, and from measurements on Raspberry Pis. Facts were taken, in one case an order of steps (EDK2) and in one a way to measure (FreeBSD). Each driver's page in `Documents/` says which fact is from where, under "Sources".
+What the drivers know about the hardware comes from the documents and sources below, and from measurements on Raspberry Pis. Facts were taken, in two cases an order of steps (EDK2 for PCI Express; FreeBSD and NetBSD for the watchdog) and in one a way to measure (FreeBSD). Each driver's page in `Documents/` says which fact is from where, under "Sources".
 
 ## Hardware
 
@@ -13,6 +13,9 @@ What the drivers know about the hardware comes from the documents and sources be
 | OpenBSD: `ns16550reg.h`; [FreeBSD](https://www.freebsd.org): `ns16550.h` | BSD-3-Clause, Copyright (c) 1991 The Regents of the University of California | The serial port's registers and bits |
 | OpenBSD: `comreg.h` | BSD, Copyright (c) 1997 - 1998, Jason Downs; Copyright (c) 1991 The Regents of the University of California | The bit for automatic flow control |
 | FreeBSD: `uart_dev_ns8250.c` | BSD-2-Clause, Copyright (c) 2003 Marcel Moolenaar | How a FIFO is measured in loopback; the byte that is read when none waits |
+| FreeBSD: `bcm2835_wdog.c` | BSD-2-Clause, Copyright (c) 2012 Alexander Rybalko | The watchdog's registers and the order of its two writes |
+| [NetBSD](https://www.netbsd.org): `bcm2835_pmwdog.c` | BSD-2-Clause, Copyright (c) 2012, 2016 The NetBSD Foundation, Inc. | The same |
+| [EDK2](https://github.com/tianocore/edk2-platforms): `Bcm2836.h` | BSD-2-Clause-Patent, Copyright (c) 2019, ARM Limited; 2017, Andrei Warkentin; 2016, Linaro Limited | The same, to compare |
 | Linux: the binding `brcm,bcm7271-uart.yaml` | GPL-2.0-only OR BSD-2-Clause, used under BSD-2-Clause | That this port is based on an 8250 |
 | The Raspberry Pi 5's device tree, as its firmware hands it to a kernel | read as a description of the board | Addresses, interrupts, clocks, pulls |
 | Raspberry Pi: the [documentation of its computers](https://www.raspberrypi.com/documentation/computers/), the firmware's wiki, "Mailbox property interface" | documents | Clocks, throttling, the firmware's tags |
@@ -24,6 +27,7 @@ What the drivers know about the hardware comes from the documents and sources be
 | `BroadcomBCM2712PCIe/ConfigSpace.hpp` | EDK2: how configuration space is reached |
 | `BroadcomBCM2712GPIO/WirelessPins.hpp` | `pinctrl`; OpenBSD |
 | `BroadcomBCM2712UART/UART.hpp` | OpenBSD, FreeBSD |
+| `BroadcomBCM2712Watchdog/WatchdogHardware.h` | FreeBSD, NetBSD, EDK2 |
 | `BroadcomBCM2712Mailbox/Mailbox.hpp` | `vcgencmd`; EDK2 |
 | `BroadcomBCM2712Clocks/Clocks.hpp` | the firmware's wiki; `vcgencmd`; Raspberry Pi's documentation |
 
@@ -36,6 +40,7 @@ Apple publishes no headers for some classes that these drivers build on. Their n
 | `BroadcomBCM2712NVMe/IONVMeController.hpp` | IONVMeFamily's controller | the Kernel Debug Kit's binary, by `Tools/NVMe/apple-classes.py` |
 | `BroadcomBCM2712NVMe/AppleNVMeBuffer.hpp`, `AppleNVMeRequest.hpp` | IONVMeFamily's memory and commands: only what we use | the same binary |
 | `BroadcomBCM2712PCIe/IOPCIHostBridge.hpp` | IOPCIFamily's host bridge | the Kernel Debug Kit's binary; how the family works was read in Apple's published [IOPCIFamily](https://github.com/apple-oss-distributions/IOPCIFamily) (APSL) |
+| `BroadcomBCM2712Watchdog/IOWatchdog.hpp` | the class in watchdog.kext | the Kernel Debug Kit's binary; the names of three methods from AppleSMC.kext's |
 | `NVMeStubs/NVMeStubs.c` | the names of five functions that IONVMeFamily links to | the Kernel Debug Kit's binary |
 
 `Tools/hfs-root.py` follows Apple's Technical Note TN1150. How the kernel treats caches, timers and calls was read in Apple's published [XNU](https://github.com/apple-oss-distributions/xnu) (APSL), and the mark that keeps a partition from being mounted was seen in the binary of `diskarbitrationd`. Nothing was copied.

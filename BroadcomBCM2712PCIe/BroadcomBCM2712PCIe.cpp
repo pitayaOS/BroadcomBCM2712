@@ -97,6 +97,11 @@ bool BroadcomBCM2712PCIe::configure(IOService *provider)
     detail("registers at 0x%llx, %s", where[0], _buses != 0 ? "a block" : "a BCM2712's");
     OSData *speed = OSDynamicCast(OSData, provider->getProperty("max-link-speed"));
     _speedAllowed = _speedWanted = PCIe::speedAsked(speed != nullptr && speed->getLength() == 4 ? static_cast<const UInt32 *>(speed->getBytesNoCopy()) : nullptr);
+    const OSData *ranges = OSDynamicCast(OSData, provider->getProperty("ranges"));
+    if (const UInt32 bytes = ranges != nullptr ? ranges->getLength() : 0; !PCIe::areRangesUsable(bytes, _buses != 0)) {
+        log("the node's `ranges` has %u bytes, and 28 are right, a single range: NOT STARTED, there is no drive", bytes);
+        return false;
+    }
     PCIe::Memory memory;
     if (!kernelMemory(memory)) {
         log("the kernel's memory is not known: not started");

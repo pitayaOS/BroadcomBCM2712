@@ -85,6 +85,48 @@ struct Ledger {
     }
 };
 
+// What is done to a command's data, in the driver's order: choose() and clean() before the drive gets the command, flushAnd() after it. `Work` has the data's `memory`, `offset` and `length`; `Memory` is
+// an IOMemoryDescriptor in the driver, and a part of the model in the unit tests. All of it is here so that the tests run the very operations, and not only the plan for them: QEMU's DMA is coherent, and shows
+// nothing of one that is left out.
+
+/// As IOMemoryDescriptor::performOperation() knows them; the driver holds them against the kernel's header
+constexpr uint32_t kFlush = 1, kStore = 2;
+
+/// The memory that the drive will use: the callers' own, where the command is for `length` bytes from `offset` on, or the kernel's copy of just these, which begins with them. Whether it is a copy
+template <class Work, class Memory>
+bool choose(Work &work, Memory *used, Memory *callers)
+{
+    work.memory = used;
+    const bool isCopy = used != callers;
+    if (isCopy) {
+        work.offset = 0;
+    }
+    return isCopy;
+}
+
+/// Gives the plan back, for the ledger: what has not been here cannot be entered there
+template <class Work>
+Plan clean(const Work &work, Plan plan)
+{
+    if (work.memory != nullptr) {
+        work.memory->performOperation(kStore, work.offset, work.length);
+    }
+    return plan;
+}
+
+/// `caller` lets the caller hear of the command's end, and only then may anybody look at the data
+template <class Work, class Caller>
+auto flushAnd(const Work &work, Plan plan, Caller caller)
+{
+    if (work.memory != nullptr) {
+        if (plan != Plan::clean) {
+            work.memory->performOperation(kFlush, work.offset, work.length);
+        }
+        work.memory->release();
+    }
+    return caller();
+}
+
 } // namespace NVMe
 
 #endif /* Care_hpp */

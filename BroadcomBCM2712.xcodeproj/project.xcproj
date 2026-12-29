@@ -117,6 +117,21 @@
       ]
     },
     {
+      "kind": "folder",
+      "path": "BroadcomBCM2712Watchdog",
+      "target-membership": [
+        "BroadcomBCM2712Watchdog"
+      ],
+      "membership-exceptions": [
+        {
+          "target": "BroadcomBCM2712Watchdog",
+          "exclusions": [
+            "Info.plist"
+          ]
+        }
+      ]
+    },
+    {
       "kind": "group",
       "name": "Tests",
       "children": [
@@ -160,6 +175,13 @@
           "path": "Tests/UART",
           "target-membership": [
             "UARTTests"
+          ]
+        },
+        {
+          "kind": "folder",
+          "path": "Tests/Watchdog",
+          "target-membership": [
+            "PMWatchdogTests"
           ]
         }
       ]
@@ -258,6 +280,18 @@
         {
           "path": "<PRODUCTS>/UARTTests.xctest",
           "id": "D7FE4F0430D80B000083ADEE",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/BroadcomBCM2712Watchdog.kext",
+          "id": "D7FE4B2D30D79FE00083ADEE",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/PMWatchdogTests.xctest",
+          "id": "D7FE4B3A30D79FE00083ADEE",
           "type": "wrapper.cfbundle",
           "index": false
         }
@@ -563,7 +597,7 @@
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
         "MODULE_NAME": "io.xcr.BroadcomBCM2712NVMe",
-        "MODULE_VERSION": "1.0.0d10",
+        "MODULE_VERSION": "1.0.0d14",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
@@ -636,7 +670,7 @@
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
         "MODULE_NAME": "io.xcr.BroadcomBCM2712PCIe",
-        "MODULE_VERSION": "1.0.0d7",
+        "MODULE_VERSION": "1.0.0d8",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
@@ -738,6 +772,79 @@
         "DEVELOPMENT_TEAM": "",
         "GENERATE_INFOPLIST_FILE": "YES",
         "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.UARTTests",
+        "PRODUCT_NAME": "$(TARGET_NAME)"
+      }
+    },
+    {
+      "name": "BroadcomBCM2712Watchdog",
+      "id": "D7FE4B2C30D79FE00083ADEE",
+      "product": "Products/BroadcomBCM2712Watchdog.kext",
+      "product-type": "kernel-extension",
+      "build-phases": [
+        "headers",
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Check the instructions and Apple's class",
+          "input-paths": [
+            "$(SRCROOT)/Tools/Watchdog/check-kext.py",
+            "$(SRCROOT)/BroadcomBCM2712Watchdog/IOWatchdog.hpp",
+            "$(SHARED_TOOLS)/apple_classes.py",
+            "$(SHARED_TOOLS)/check_kext.py",
+            "$(SHARED_TOOLS)/vtable.py",
+            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
+          ],
+          "output-paths": [
+            "$(DERIVED_FILE_DIR)/checked"
+          ],
+          "shell": "/bin/sh",
+          "script": "exec /usr/bin/python3 \"$SRCROOT/Tools/Watchdog/check-kext.py\" \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\" \"$DERIVED_FILE_DIR/checked\"\n"
+        }
+      ],
+      "build-settings": {
+        "ARCHS": "arm64e",
+        "CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER": "NO",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "BroadcomBCM2712Watchdog/Info.plist",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
+        "MACOSX_DEPLOYMENT_TARGET": "26.6",
+        "MARKETING_VERSION": "1.0",
+        "MODULE_NAME": "io.xcr.BroadcomBCM2712Watchdog",
+        "MODULE_VERSION": "1.0.0d4",
+        "OTHER_CFLAGS": [
+          "$(inherited)",
+          "-mcpu=apple-a12",
+          "-mgeneral-regs-only"
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712Watchdog",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "RUN_CLANG_STATIC_ANALYZER": "YES",
+        "SHARED_TOOLS": "$(SRCROOT)/../Shared",
+        "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "WRAPPER_EXTENSION": "kext"
+      }
+    },
+    {
+      "name": "PMWatchdogTests",
+      "id": "D7FE4B3B30D79FE00083ADEE",
+      "product": "Products/PMWatchdogTests.xctest",
+      "product-type": "bundle.unit-test",
+      "build-phases": [
+        "compile-sources",
+        "frameworks"
+      ],
+      "build-settings": {
+        "CODE_SIGN_IDENTITY": "-",
+        "CODE_SIGN_STYLE": "Manual",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.PMWatchdogTests",
         "PRODUCT_NAME": "$(TARGET_NAME)"
       }
     }

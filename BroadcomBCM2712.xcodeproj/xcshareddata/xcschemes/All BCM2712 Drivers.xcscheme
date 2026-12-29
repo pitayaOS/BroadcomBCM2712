@@ -14,6 +14,20 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4B2C30D79FE00083ADEE"
+               BuildableName = "BroadcomBCM2712Watchdog.kext"
+               BlueprintName = "BroadcomBCM2712Watchdog"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "D7FE4E0130D80A000083ADEE"
                BuildableName = "BroadcomBCM2712GPIO.kext"
                BlueprintName = "BroadcomBCM2712GPIO"
@@ -112,6 +126,16 @@
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
       shouldUseLaunchSchemeArgsEnv = "YES">
       <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4B3B30D79FE00083ADEE"
+               BuildableName = "PMWatchdogTests.xctest"
+               BlueprintName = "PMWatchdogTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
          <TestableReference
             skipped = "NO">
             <BuildableReference

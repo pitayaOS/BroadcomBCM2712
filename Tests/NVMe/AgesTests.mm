@@ -49,7 +49,9 @@ struct Drive {
         { ~0ull, 8 },
     };
     XCTAssertEqual(Ages::kBins, 9u);
-    XCTAssertEqual(Ages::kKinds, 3u);
+    XCTAssertEqual(Ages::kKinds, 4u);
+    XCTAssertTrue(NVMe::kindOf(0, 512, true) == Kind::admin && NVMe::kindOf(0, 512, false) == Kind::admin && NVMe::kindOf(0, 0, false) == Kind::admin);
+    XCTAssertTrue(NVMe::kindOf(1, 512, true) == Kind::read && NVMe::kindOf(3, 512, false) == Kind::write && NVMe::kindOf(1, 0, false) == Kind::noData && NVMe::kindOf(1, 0, true) == Kind::noData);
     for (uint32_t kind = 0; kind < 3; kind++) {
         Ages all = {};
         for (const auto &c : cases) {

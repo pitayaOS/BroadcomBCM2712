@@ -21,6 +21,7 @@
 #define BroadcomBCM2712NVMe_hpp
 
 #include "Ages.hpp"
+#include "Slow.hpp"
 #include "AppleNVMeBuffer.hpp"
 #include "Care.hpp"
 #include "IONVMeController.hpp"
@@ -73,6 +74,8 @@ public:
     uint64_t CommandTimeout(AppleNVMeRequest *request) override;
     /// Apple's driver gives the disk up. Its handler does that, too, and so it can happen in the middle of our CommandTimeout()
     uint64_t SetFatalState(bool fatal) override;
+    void keepOut();
+    static IOPCIDevice *portAbove(IOService *drive);
 
 private:
     static constexpr uint32_t kCommands = 4096;
@@ -85,6 +88,7 @@ private:
         AppleNVMeRequest *request;              ///< Only to be compared
         uint64_t tooOld;                        ///< When Apple's driver first found it too old, in nanoseconds; 0 if it has not
         NVMe::Kind kind;
+        NVMe::Around around;                    ///< What else was under way when it began
     };
 
     static AppleNVMeBuffer *allocateList(OSObject *owner, unsigned int size, unsigned int alignment, IOMapper *mapper);
@@ -96,6 +100,7 @@ private:
     void say(const Counts &counts);
     void publishCounts();
     void publishAges();
+    void publishSlow(const NVMe::Slow &slow);
     void lookAtOld(uint32_t command, uint64_t since);
     void checkAgain(uint64_t nanoseconds);      ///< So long until Apple's driver looks for old commands again; only in CommandTimeout()
     void beat(IOTimerEventSource *timer);
@@ -135,17 +140,19 @@ private:
     IOSimpleLock *_lock;                        ///< For the ledger
     uint32_t _lists;                            ///< Lists of pages that we have made
     uint64_t _copies;                           ///< Commands whose data IODMACommand has copied
-    Counts _quiet;                              ///< The counts when no command was under way last. Only with _logsAll
+    Counts _quiet;                              ///< The counts when no command was under way last. Only with _logsBeats
     uint64_t _saidDone;                         ///< Of these, what the log had last
-    uint64_t _saidWrong, _saidShared;           ///< What it said then of these two, which must be 0
+    bool _saidWrong, _saidShared, _saidLate;    ///< What it has heard of already: the first two, which must be 0, once; old commands until there is none
     uint64_t _lateBeats;                        ///< How often a command was under way for over a second
-    enum { kNumbers = 14 + static_cast<int>(NVMe::Held::count) };
+    enum { kNumbers = 15 + static_cast<int>(NVMe::Held::count) };
     OSNumber *_numbers[kNumbers];               ///< The property "Counts", in the order of kNumberNames
     NVMe::Ages _ages;                           ///< With the lock
+    NVMe::Slow _slow;                           ///< With the lock
+    uint64_t _slowTold;                         ///< Of these, so many are in the registry; only beat() writes it
     OSNumber *_ageNumbers[NVMe::Ages::kKinds][NVMe::Ages::kBins + 1];   ///< The property "Ages": each kind's bins, and its longest
     uint64_t _held[static_cast<int>(NVMe::Held::count)];                ///< So often a beat found the oldest command old, and why
     IOPCIDevice *_drive;                        ///< Retained; what beat() asks then
-    bool _logsAll;                              ///< The boot argument bcm2712-log
+    bool _logsAll, _logsBeats;                  ///< The boot argument bcm2712-log: any number but 0, and its bit 1
     IOWorkLoop *_beatLoop;                      ///< Its own, so that nothing of Apple's driver holds it up
     IOTimerEventSource *_beat;
     uint64_t _beats;
@@ -173,6 +180,27 @@ class BroadcomBCM2712NVMeFirmware : public IOService {
 
 public:
     IOService *probe(IOService *provider, SInt32 *score) override;
+};
+
+/// Looks once at each namespace of a drive and stays nowhere. One on the drive of our own driver is marked as the Mac's own storage, `EmbeddedDeviceTypeRoot`, as Apple's drivers mark theirs. macOS's installer looks for
+/// it above the partition with the recovery system, and without it gives up: "Failed to find SFR recovery volume" (MobileSoftwareUpdateErrorDomain 1256). The kernel's sandbox looks for it, too, to protect the volumes
+/// of that partition and of iBoot's as on a Mac. `bcm2712-nvme-external=1` leaves it out.
+/// NEVER START macOS FROM THE RECOVERY PARTITION ITSELF with it: the sandbox then has its volumes twice, with other entitlements, and the kernel panics (seen on a Pi, 2026-12-27). A recovery system runs from a disk in memory
+/// (rd=md0, and no boot-uuid that names that partition), as the sandbox expects it; so it does on a Pi since then
+class BroadcomBCM2712NVMeInternal : public IOService {
+    OSDeclareDefaultStructors(BroadcomBCM2712NVMeInternal)
+
+public:
+    IOService *probe(IOService *provider, SInt32 *score) override;
+};
+
+/// Takes a drive that the driver above has refused, and does nothing with it. Else IOKit would offer it to the next one that matches, Apple's GenericNVMeSSD (probe score 100; this one has 1000, the driver 2000), which
+/// does not care for this computer's caches: it would run, and damage data without a word. If this kext is missing altogether, nobody is there to do it
+class BroadcomBCM2712NVMeRefused : public IOService {
+    OSDeclareDefaultStructors(BroadcomBCM2712NVMeRefused)
+
+public:
+    bool start(IOService *provider) override;
 };
 
 #endif /* BroadcomBCM2712NVMe_hpp */
