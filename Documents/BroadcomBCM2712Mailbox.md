@@ -1,25 +1,24 @@
 # BroadcomBCM2712Mailbox
 
-Lets apps on macOS read the state of a Raspberry Pi 5 from its firmware: temperature, throttling, clocks, voltages, the power chip's readings, the firmware's version. The answers are those of the `vcgencmd` command under Linux. An IOKit driver in C++ with a small interface in plain C.
+Lets apps on macOS read the state of a Raspberry Pi 5 from its firmware: temperature, throttling, clocks, voltages, the power chip's readings, the firmware's version, and some of the settings it started with. The answers are those of the `vcgencmd` command under Linux. An IOKit driver in C++ with a small interface in plain C.
 
-Until 27 December 2026 this kext was called `BCM2712Mailbox`. On a Pi it has run under that name only; the code is the same. Take the old one out of the collection before you put this one in: both would match the same node. Apps look for the class `BroadcomBCM2712Mailbox`; [MailboxCalls.h](../BroadcomBCM2712Mailbox/MailboxCalls.h) has the old name, too.
-
-It only reads. It changes nothing on the board, and it gives out no serial number, no MAC address and no OTP.
+It only reads. It changes nothing on the board, and it asks for no serial number, no MAC address and no OTP. The bootloader's settings can hold such things: of them it gives out only what it knows to be harmless, and the whole text to root alone ([below](#the-bootloaders-settings)).
 
 **It needs a function in the kernel** (below, "What it needs"). Without that function it does not start.
 
 ## What works
 
-| What | How far it was tried |
+| What | State |
 |---|---|
-| All 21 requests | On a Pi with a C1 chip: every one answered, the same in form and value as `vcgencmd` under Linux just before |
-| Kept answers, many callers at once, limits of time | Unit tests and the simulator |
-| Apps that are killed in the middle of a call, wrong calls, the driver ending under load | Only in the simulator |
-| A firmware that is slow, silent, or refuses | Unit tests and the simulator. Not seen on a Pi |
-| What the power supply can give (`supply-milliamps`) | Only in the simulator |
-| Sleep | Not tried |
-
-The simulator is macOS in QEMU, with a small kext that plays the kernel's function and the firmware. Those tests are not public yet; the 23 unit tests are.
+| Temperature, throttling, clocks, voltages, the power chip, the version, the USB current: C1 chip | Works. The answers have the form and the values of `vcgencmd` under Linux |
+| The bootloader's settings and version, filtered, and five settings of config.txt: C1 chip | Works. The firmware answers all seven questions, and the bootloader's settings are the same as under Linux. The board has nothing in them that the filter hides: hiding runs in a simulator only |
+| All of these, D0 chip | Experimental |
+| The bootloader's settings and version unfiltered, for root alone | Experimental: runs in a simulator only |
+| Many callers at once | Experimental |
+| Apps that are killed in the middle of a call, wrong calls, the driver ending under load | Experimental |
+| A firmware that is slow, silent, or refuses | Experimental |
+| What the power supply can give (`supply-milliamps`) | Experimental |
+| Sleep | Not supported yet |
 
 ## What it needs
 
@@ -38,13 +37,15 @@ The simulator is macOS in QEMU, with a small kext that plays the kernel's functi
 | 3 | How many words, up to 58 |
 | 4 | Not used |
 
-It must send one message at a time for all callers, may sleep, and must return: `kIOReturnSuccess`, `kIOReturnTimeout` (no answer), `kIOReturnBusy` (an older answer is still missing), or another error for a refusal. This driver uses the tags 0x00030080 (a text) and 0x00010002 (the board's revision). A kernel that filters what may be sent has to let these and the texts below through.
+It must send one message at a time for all callers, may sleep, and must return: `kIOReturnSuccess`, `kIOReturnTimeout` (no answer), `kIOReturnBusy` (an older answer is still missing), or another error for a refusal. This driver uses the tags 0x00030080 (a text) and 0x00010002 (the board's revision). A kernel that filters what may be sent has to let these and the texts below through; without one of the texts only that request fails.
 
 At its start the driver asks for the firmware's version. The log then says `started: board ..., firmware ...`. If it says `the firmware answers no texts: not started`, the kernel probably has no such function.
 
+There are no boot arguments.
+
 ## For apps
 
-[MailboxCalls.h](../BroadcomBCM2712Mailbox/MailboxCalls.h) is the whole contract, to be copied into the app's project. Any user may call, but not an app in the App Sandbox. There are three calls: the contract's version, one request by its number, and the board's revision with the supply's current.
+[MailboxCalls.h](../BroadcomBCM2712Mailbox/MailboxCalls.h) is the whole contract, to be copied into the app's project. Any user may call, but not an app in the App Sandbox. There are five calls: the contract's version with the number of requests, one request by its number (`kMailboxRead`), the same with flags that say whether the answer is whole (`kMailboxReadWhole`), the bootloader's settings and version unfiltered, for root alone (`kMailboxReadOpen`), and the board's revision with the supply's current.
 
 | Requests | What the firmware is asked | An answer |
 |---|---|---|
@@ -55,8 +56,57 @@ At its start the driver asks for the firmware's version. The log then says `star
 | `kMailboxPowerChip` | `pmic_read_adc`, channel by channel | 26 lines such as `EXT5V_V volt(24)=5.13890000V` |
 | `kMailboxFirmwareVersion` | `version` | three lines |
 | `kMailboxUsbMaxCurrent` | `get_config usb_max_current_enable` | `usb_max_current_enable=1` |
+| `kMailboxBootloaderConfig` | `bootloader_config` | the settings that the bootloader had at the last start, a line each, filtered |
+| `kMailboxBootloaderVersion` | `bootloader_version` | its date, version and build time, a line each, filtered |
+| `kMailboxConfigArmFreq` | `get_config arm_freq` | `arm_freq=2400` |
+| `kMailboxConfigV3dFreq` | `get_config v3d_freq` | `v3d_freq=960` |
+| `kMailboxConfigOverVoltageDelta` | `get_config over_voltage_delta` | `over_voltage_delta=0` |
+| `kMailboxConfigTempLimit` | `get_config temp_limit` | `temp_limit=85` |
+| `kMailboxConfigForceTurbo` | `get_config force_turbo` | `force_turbo=0` |
 
-The text comes back as the firmware wrote it, without a zero at the end. The app takes the numbers out.
+But for the bootloader's two, the text comes back as the firmware wrote it, without a zero and without newlines at the end. The app takes the numbers out. The bootloader's version has the form that the filter expects: on a C1 board nothing of it is hidden.
+
+A driver may know fewer requests than the header. `kMailboxInterface` says how many it has.
+
+### Whole answers
+
+A message of the firmware's has room for 227 characters, and the firmware cuts what is longer. Nobody can tell an answer of exactly 227 from one that was cut. So:
+
+- `kMailboxRead` gives `kIOReturnUnsupported` for such an answer.
+- `kMailboxReadWhole` gives it with the flag `kMailboxPerhapsCut`, without its last line if that has no end.
+
+`kMailboxReadOpen` does as `kMailboxReadWhole` does.
+
+The power chip's table is asked for by channel, so it is not cut. A channel that could not be read is missing in it, without a flag.
+
+### The bootloader's settings
+
+They can hold MAC and IP addresses, names of servers and a serial number, and any program may ask. So the driver filters them before it keeps an answer. This is what every program gets:
+
+| Line | What comes out |
+|---|---|
+| A harmless key with a number, such as `BOOT_ORDER=0xf461` | the line |
+| Any other key or value, such as `TFTP_IP=...` | `TFTP_IP=hidden` |
+| `[all]`, `[none]`, `[tryboot]`, `[config.txt]`, a model such as `[pi5]`, `[gpio8=0]` | the line |
+| Any other filter, such as one by serial number, and any other line that begins with `[` | `[hidden]` |
+| An empty line | the empty line |
+| A comment: a line whose first character is `#` | `#hidden` |
+| Everything else, and so perhaps a setting | `hidden` |
+| After `[config.txt]` | only the keys, as `arm_freq=hidden`; filters, comments and empty lines as above |
+
+[BootloaderFilter.hpp](../BroadcomBCM2712Mailbox/BootloaderFilter.hpp) has the list of the 35 harmless keys. `kMailboxReadWhole` says with the flag `kMailboxSomethingHidden` that a line is not as the firmware gave it, also if it is only a comment. An empty line sets no flag. In the bootloader's version, which has no comments, every line of another form gives `hidden`. **With either flag, or with a result code other than 0, the text is no base for a change of the settings:** they are written as a whole, and what is hidden or cut would be lost. The driver itself writes nothing.
+
+### The open text, for root
+
+`kMailboxReadOpen` gives the bootloader's settings and version as the firmware has them, with the same three numbers as `kMailboxReadWhole`. The flag for "hidden" is never set there. All other requests give `kIOReturnBadArgument`.
+
+**Look at the result code first.** Only with 0 is the text the settings or the version. With another it is the firmware's error, and the flags are 0 all the same.
+
+- **Only a program whose effective user is root gets it.** The driver looks at that with every call, not when the connection is opened. So a program that gives up its rights loses this call, also on a connection that it has opened as root. Whoever is not root gets `kIOReturnNotPrivileged`, and the firmware is not asked.
+- **The driver does not keep it.** Each call asks the firmware anew, and the driver's memory for the text is wiped before the call ends. What the other calls give comes from the filtered answer alone.
+- **A program that reads it must not print it into a log,** nor put it into a report or a file that others can read: there may be addresses and a serial number in it.
+
+### An example
 
 ```c
 #include <IOKit/IOKitLib.h>
@@ -93,13 +143,15 @@ All callers in the kernel share one mailbox, so the driver keeps its part small:
 - **First come, first served.** A call whose question cannot be put within five seconds gets `kIOReturnTimeout`.
 - **After a question without an answer** nothing is asked for five seconds.
 
-On a Pi most questions took 1 to 5 ms, a clock that runs about 11 ms, and the whole table 280 ms. `ioreg -rc BroadcomBCM2712Mailbox` shows how many questions there were, how many had no answer, and how long they took.
+Most questions take 1 to 5 ms, a clock that runs about 11 ms, and the whole table 280 ms. `ioreg -rc BroadcomBCM2712Mailbox` shows how many questions there were, how many had no answer, and how long they took.
 
 ## Known limits
 
-- **How much processor time a question costs is up to the kernel.** With one that waits for the answer on the processor, a clock's rate cost 10 ms and the power chip's table 41 ms on a Pi. A kernel that sleeps meanwhile should do better; that was measured only in the simulator.
+- **How much processor time a question costs is up to the kernel.** With one that waits for the answer on the processor, a clock's rate costs 10 ms and the power chip's table 41 ms. A kernel that sleeps meanwhile should do better.
 - If the firmware is silent when macOS starts, there is no service until the next start.
-- A text that the firmware itself cuts to 227 characters is not recognised as cut. The power chip's table is asked for by channel for that reason; the other answers are far shorter.
+- Of settings of the bootloader's with 227 characters or more, only the first lines can be read.
+- The driver wipes its own memory only. The kernel's buffers through which every message and every answer goes are the kernel's; programs cannot read them.
+- The filter goes by form. A number of up to 32 bits behind a harmless key goes out whatever it means, and so does the name of any key made of A to Z, 0 to 9 and `_`. After `[config.txt]` that is so for names with small letters, too: `cGFzc3dvcmQ=`, a word in Base64 on a line of its own, gives `cGFzc3dvcmQ=hidden`.
 
 ## Build and test
 
@@ -108,7 +160,7 @@ Tools/build.sh Mailbox          # the kext
 Tools/build.sh test Mailbox     # the unit tests
 ```
 
-`Mailbox.hpp` has the logic and knows nothing of the kernel; `BroadcomBCM2712Mailbox.cpp` is the driver and its connections to apps.
+`Mailbox.hpp` has the logic and `BootloaderFilter.hpp` the filter; both know nothing of the kernel. `BroadcomBCM2712Mailbox.cpp` is the driver and its connections to apps.
 
 ## Sources
 
@@ -116,6 +168,8 @@ Tools/build.sh test Mailbox     # the unit tests
 |---|---|
 | The tag for texts, and how a text is packed | The source of `vcgencmd` in Raspberry Pi's `utils` (BSD-3-Clause) |
 | The tag for the board's revision | `RpiMbox.h` in worproject/edk2-platforms (BSD-2-Clause-Patent) |
+| The bootloader's keys and the filters in brackets | Raspberry Pi's documentation of the bootloader and of `config.txt` |
+| Which keys are harmless | Our choice |
 | The form of the answers, the power chip's channels and their order | The output of `vcgencmd` on a Pi 5 under Linux |
 | How a call goes up to the platform expert, how a connection ends | Apple's XNU: `IOService.cpp`, `IOUserClient.cpp` |
 | The times for which answers are kept, the rests, the limits | Our choice |

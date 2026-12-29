@@ -5,8 +5,8 @@
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
 //
-//  Keeps the Raspberry Pi 5's processor at its full clock, if the boot argument bcm2712-full-clocks=1 asks for it. Without that it only reads. Either way
-//  the registry shows the clocks, the temperature and whether the firmware slows the board down.
+//  Keeps the Raspberry Pi 5's processor at its full clock, by itself. With the boot argument bcm2712-full-clocks=0 it only reads. Either way the
+//  registry shows the clocks, the temperature and whether the firmware slows the board down.
 //
 //  The firmware runs at the full clock for up to 60 s after the board's start, and then at the lowest until a system asks for more. The driver asks for the largest
 //  rate that the firmware names, with the platform expert's function "bcm2712-firmware", beside BroadcomBCM2712Mailbox on the same node, "firmware". Clocks.hpp says when.

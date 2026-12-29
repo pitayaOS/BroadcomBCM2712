@@ -14,6 +14,7 @@
 #include "WatchdogHardware.h"
 
 #define super IOWatchdog
+using WatchdogChoice::Way;
 #define Hardware WatchdogHardware<Registers>
 #define PI_LOG_NAME "BroadcomBCM2712Watchdog"
 #define PI_LOG_SHORT "watchdog"
@@ -74,6 +75,9 @@ void BroadcomBCM2712Watchdog::Registers::write(uint32_t offset, uint32_t value) 
 bool BroadcomBCM2712Watchdog::start(IOService *provider)
 {
     PiLogStart();
+    int64_t number = 0, noIOKit = 0;                                    // as Apple's class reads them
+    const bool hasNumber = PE_parse_boot_argn("wdt", &number, sizeof(number)), hasNoIOKit = PE_parse_boot_argn("-wdt-no-iokit", &noIOKit, sizeof(noIOKit));
+    _way = WatchdogChoice::way(hasNumber, number, hasNoIOKit);
     if (provider->getProperty("no-hardware") == nullptr && !mapRegisters()) {
         PiError("cannot map the registers");
         return false;
@@ -100,12 +104,13 @@ bool BroadcomBCM2712Watchdog::start(IOService *provider)
     // See setProperties(). A number, since watchdogd matches on 1 and not on true.
     setProperty("IOPMUPrimary", 1, 32);
 
-    // Registers the service, and switches the watchdog on unless a boot-arg says otherwise.
+    // Calls publishProperties(), registers the service, and calls enableWatchdog() unless wdt=-1 is there.
     if (!super::start(provider, 0, 0)) {
         PiError("Apple's class does not start");
         return false;
     }
-    PiBasic("%s, %s", _registers ? "BCM2712 watchdog" : "no hardware", _on ? "started" : "not switched on (boot-arg wdt=-1)");
+    PiBasic("%s, %s", _registers ? "BCM2712 watchdog" : "no hardware",
+            _way != Way::off && !_on ? "not switched on, as Apple's class wants it (boot-arg kernPOST)" : WatchdogChoice::said(_way, hasNumber, number));
     return true;
 }
 
@@ -138,9 +143,30 @@ void BroadcomBCM2712Watchdog::publishInherited()
     _leastTimeLeft = UINT32_MAX;
     if (_registers) {
         const Registers registers { this };
-        const uint32_t resetStatus = Hardware::resetStatus(registers);
+        const uint32_t resetStatus = Hardware::resetStatus(registers), left = Hardware::left(registers);
+        const bool wasOn = WatchdogChoice::stopWhatIsLeft<Hardware>(registers);     // before a line of the log takes its milliseconds. Ours begins later, with a full time
         setProperty("ResetStatus", resetStatus, 32);
-        PiDetail("RSTS %#x, the watchdog was %s, %u ms left", resetStatus, Hardware::isOn(registers) ? "on" : "off", Hardware::left(registers));
+        PiDetail("RSTS %#x, the watchdog was %s, %u ms left", resetStatus, wasOn ? "on" : "off", left);
+        if (wasOn) {
+            PiBasic("the firmware had left the watchdog on: stopped");
+        }
+    }
+}
+
+/// Before the service is registered, so before watchdogd can ask. With wdt=-1 nothing here is news to Apple's class
+void BroadcomBCM2712Watchdog::publishProperties()
+{
+    super::publishProperties();
+    if (_way == Way::macOSToo) {
+        return;
+    }
+    const IOReturn result = userspaceDisableUserspaceMonitoring(this, nullptr, nullptr);
+    if (result != kIOReturnSuccess) {
+        PiError("Apple's class does not let go of macOS: %#x", result);
+    }
+    const char *const names[] = { "PanicWatchdogEnabled", "IOKitQuiesceWatchdogEnabled", "ShutdownWatchdogEnabled" };
+    for (const char *name : names) {
+        setProperty(name, false);
     }
 }
 
@@ -175,8 +201,12 @@ IOReturn BroadcomBCM2712Watchdog::setProperties(OSObject *properties)
 // All that follows goes through the work loop: a tick that is under way on another core must not pat after the watchdog was switched off, since
 // nothing would pat after it, and the board would reset 16 s later. Nor must it pat after somebody has armed the guard.
 
+/// Apple's class calls it at the start, unless wdt=-1 is there
 void BroadcomBCM2712Watchdog::enableWatchdog()
 {
+    if (_way == Way::off) {
+        return;
+    }
     _workLoop->runActionBlock(^IOReturn {
         _on = true;
         pat();
@@ -227,11 +257,13 @@ void BroadcomBCM2712Watchdog::rest()
     }
 }
 
-/// The check comes first: if user space is stuck, it panics, and the board resets with what is left of the last pat's time.
+/// The check comes first: if user space is stuck, it panics, and the board resets with what is left of the last pat's time. For the kernel only there is none: a panic is not the answer to a slow macOS.
 void BroadcomBCM2712Watchdog::tick(IOTimerEventSource *timer)
 {
     if (_on) {
-        checkWatchdog();
+        if (_way == Way::macOSToo) {
+            checkWatchdog();
+        }
         const UInt32 left = Hardware::left(Registers { this });
         const bool isMine = _holder == nullptr;
         pat();

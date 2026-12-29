@@ -6,11 +6,16 @@
 //  SPDX-License-Identifier: Apache-2.0
 //
 //  The Raspberry Pi 5's hardware watchdog for Apple's watchdog.kext, which has the logic and the user client of watchdogd. This class
-//  adds the hardware and the periodic work: every 4 s checkWatchdog(), which panics when user space has stopped checking in, and then
-//  a pat. The board resets about 16 s after the last one, so a kernel that hangs is reset too, also one that hangs in its panic; after
-//  a panic that ends well the kernel restarts the board by itself.
+//  adds the hardware and the periodic work: every 4 s a pat. The board resets about 16 s after the last one, so a kernel that hangs is reset, also
+//  one that hangs in its panic; after a panic that ends well the kernel restarts the board by itself.
 //
-//  A core that is halted over SWD is also reset. Boot with wdt=-1 for that: Apple's class then never switches the watchdog on.
+//  There are three ways (WatchdogChoice.h):
+//    no boot argument    the kernel only. watchdogd hears, as Apple's class says it with wdt=-1, that nothing is to be watched, and ends without an error. A slow macOS is not reset
+//    -wdt-no-iokit alone, or wdt= with another number than -1
+//                        macOS too: before each pat checkWatchdog(), which panics when user space has stopped checking in. With a number that has no 8 in it Apple's class does not look, and it is the kernel only
+//    wdt=-1              off. The driver is there for the answer to watchdogd, and for the guard
+//
+//  While the watchdog is on, a kernel that is halted over SWD is also reset.
 //
 //  The guard (GuardCalls.h): another kext arms the watchdog around a touch of hardware that may never answer, and nobody sets the counter back
 //  until it is taken back.
@@ -36,6 +41,7 @@
 #include <IOKit/IOWorkLoop.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include "IOWatchdog.hpp"
+#include "WatchdogChoice.h"
 
 class BroadcomBCM2712Watchdog : public IOWatchdog
 {
@@ -53,6 +59,7 @@ public:
     void enableWatchdog() override;
     void disableWatchdog() override;
     void extendWatchdog() override;
+    void publishProperties() override;
 
 private:
     static constexpr UInt32 kPeriod = 4000;         // ms
@@ -83,6 +90,7 @@ private:
     UInt32 _ranOut;
     OSSharedPtr<IOWorkLoop> _workLoop;
     OSSharedPtr<IOTimerEventSource> _timer;
+    WatchdogChoice::Way _way;                       // from start() on
     bool _on;                                       // changes on the work loop only, as do the registers and the holder
     void *_holder;                                  // the guard's; null: nobody
     bool _hasGuarded;

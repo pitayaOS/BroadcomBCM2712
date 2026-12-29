@@ -331,7 +331,7 @@ bool BroadcomBCM2712PCIe::kernelMemory(PCIe::Memory &memory)
 }
 
 /// Whether no range of the node has bus addresses in the kernel's memory. A device's access to such an address goes towards devices, as
-/// through any bridge, and never into memory: a buffer there would be lost, as we saw on a Pi.
+/// through any bridge, and never into memory: a buffer there would be lost.
 bool BroadcomBCM2712PCIe::rangesClearOf(IOService *provider, const PCIe::Memory &memory)
 {
     OSData *data = OSDynamicCast(OSData, provider->getProperty("ranges"));
@@ -410,7 +410,7 @@ void BroadcomBCM2712PCIe::identify(IOService *provider)
         } else {
             log("the device is %04x:%04x, class %06x, command %04x: bus mastering %s", id & 0xffff, id >> 16, controller.readDevice(8) >> 8, command & 0xffff,
                 (command & 4) != 0 ? "ON" : "off");
-            for (UInt32 row = 0; row < 0x100; row += 0x20) {            // the header and the capabilities, for the next steps; only read
+            for (UInt32 row = 0; row < 0x100; row += 0x20) {            // the header and the capabilities; only read
                 UInt32 w[8];
                 for (UInt32 i = 0; i < 8; i++) {
                     w[i] = controller.readDevice(row + 4 * i);

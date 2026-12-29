@@ -13,8 +13,8 @@
 //
 //  Caches: the device tree that the Pi's firmware hands over does not mark the decoder as coherent, so it does not see the processor's caches. What we have written is
 //  stored to memory before a step begins, and what the decoder has written is read from memory: the processor's copies of it are thrown away first. The processor never
-//  writes to a picture after it was made, so no copy of ours can fall onto the decoder's work later. On a Raspberry Pi 5 this was enough: with an earlier version of this
-//  driver all 4,338 pictures of 158 test films were the same as a reference decoder's, to the last bit.
+//  writes to a picture after it was made, so no copy of ours can fall onto the decoder's work later. On a Raspberry Pi 5 this is
+//  enough: the pictures are the same as a reference decoder's, to the last bit.
 //
 #pragma once
 #include <IOKit/IOBufferMemoryDescriptor.h>

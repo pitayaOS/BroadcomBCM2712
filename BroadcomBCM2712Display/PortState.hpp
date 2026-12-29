@@ -1,0 +1,209 @@
+//
+//  PortState.hpp
+//  BroadcomBCM2712Display
+//
+//  Copyright 2026 Alex Garcia
+//  SPDX-License-Identifier: Apache-2.0
+//
+//  What has to be done, and in which order, when a monitor comes or goes, WindowServer switches the display off or on, or asks for a mode.
+//  This only decides; the framebuffer does the steps, one after the other, with its gate closed. The state has changed before the first step
+//  is done, so whoever asks again meanwhile, as Apple's class does about power, gets no steps.
+//
+//  Nothing here depends on the kernel, so the unit tests run it on the Mac: every order of events up to a length.
+//
+
+#ifndef PortState_hpp
+#define PortState_hpp
+
+#include <stdint.h>
+
+namespace Display {
+
+enum class Step : uint8_t {
+    complete,           ///< A swap that waits for its vertical blank ends now
+    black,              ///< The picture's memory is black, also where the pointer was. Not for a port that keeps its picture
+    paint,              ///< The layers that came while it was dark, or black if there are none
+    light,              ///< port->light(): mode and signal. If it fails: stop here and do the steps of failed()
+    darken,             ///< port->darken()
+    forget,             ///< Layers, mapped surfaces, what was shown last
+    publish,            ///< IOMFBUUID, DisplayAttributes, Transport, ColorElements, TimingElements
+    setSize,            ///< Width and height in Apple's class, DisplayWidth, DisplayHeight, DPTimingModeId: those of `mode`
+    unpublish,          ///< All of publish and setSize away
+    tellIn, tellOut,    ///< hotPlug_notify(1), hotPlug_notify(0)
+    tellPower,          ///< powerstate_notify(true, dark)
+    rest,               ///< Start the timer; when it ends: restOver(), then look() again
+};
+
+struct Steps {
+    Step step[10];
+    unsigned count = 0;
+
+    void add(Step s) { step[count++] = s; }
+};
+
+class PortState {
+public:
+    bool plugged = false, dark = false, lit = false, resting = false;
+    bool awaitsDark = false;            ///< macOS has been told that the monitor has gone, and has not switched the display off yet
+    bool isPutOff = false;              ///< Dark for a moment, though macOS wants a picture: the monitor was not ready to be told of the mode. again() has to come
+    bool isWaiting = false;             ///< The port still shows the firmware's picture, in its mode, with the kernel's text in it, and not `mode`: that comes with WindowServer's first picture. `lit` is false until then
+    uint32_t rests = 0;                 ///< How often the timer has run for that
+    uint32_t plug = 0, mode = 0;        ///< Which plugging-in it was; the current mode's number, 0 without a monitor. Any number that is another one for another timing or colour
+
+    /// What the port says now. `preferred` is the first mode's number, 0 if there is no monitor or none of its modes can be shown.
+    /// `hasText`: the kernel's text is to be seen at the port, and would not be in that mode. It stays then until firstPicture(): if macOS never gets that far, that text says why
+    Steps look(uint32_t nowPlug, uint32_t preferred, bool hasText = false)
+    {
+        Steps s;
+        if (plugged && (preferred == 0 || nowPlug != plug)) {
+            leave(s, true);
+        } else if (!plugged && preferred != 0 && !resting) {
+            plugged = true;
+            plug = nowPlug;
+            mode = preferred;
+            s.add(Step::forget);        // a swap may have brought a layer while nothing was plugged in
+            s.add(Step::publish);
+            s.add(Step::setSize);
+            isWaiting = !dark && hasText;
+            if (!dark && !hasText) {
+                s.add(Step::light);
+                s.add(Step::black);
+                lit = true;
+            }
+            s.add(Step::tellIn);
+        }
+        return s;
+    }
+
+    /// WindowServer has given one, and isWaiting: now the port gets the mode that macOS has been told
+    Steps firstPicture()
+    {
+        Steps s;
+        if (isWaiting) {
+            isWaiting = false;
+            s.add(Step::complete);
+            s.add(Step::light);
+            s.add(Step::paint);
+            lit = true;
+        }
+        return s;
+    }
+
+    /// The timer of Step::rest has ended. Whether look() may come now, or the timer is to run again, for a short time. After a monitor has gone macOS switches its display off, and only then WindowServer has forgotten its size. If
+    /// the next monitor is told before, and is smaller, WindowServer's own renderer, the one that it uses without a GPU, does not bear that, and WindowServer ends
+    bool restOver()
+    {
+        if (awaitsDark && ++rests < kMostRests) {
+            return false;
+        }
+        resting = false;
+        return true;
+    }
+    static constexpr uint32_t kMostRests = 100;
+
+    /// The base class calls again without a change.
+    Steps power(bool nowDark)
+    {
+        Steps s;
+        if (nowDark == dark) {
+            return s;
+        }
+        dark = nowDark;
+        s.add(Step::tellPower);
+        if (dark) {
+            awaitsDark = isPutOff = false;
+            s.add(Step::complete);
+            if (lit || isWaiting) {
+                s.add(Step::black);
+                s.add(Step::darken);
+                lit = isWaiting = false;
+            }
+            s.add(Step::forget);
+        } else if (plugged) {
+            s.add(Step::light);
+            s.add(Step::paint);
+            lit = true;
+        }
+        return s;
+    }
+
+    /// The caller has found the mode in the list, or refuses itself. Without a monitor: refuse, do not call.
+    Steps setMode(uint32_t number)
+    {
+        Steps s;
+        if (number == mode) {
+            return s;
+        }
+        mode = number;
+        s.add(Step::complete);
+        s.add(Step::forget);
+        s.add(Step::setSize);
+        if (!dark) {
+            s.add(Step::light);
+            s.add(Step::black);
+            lit = true;                 // it may have been put off
+            isPutOff = isWaiting = false;
+        }
+        return s;
+    }
+
+    /// The monitor has forgotten something, or did not get the signal: the same mode once more, and macOS hears nothing
+    Steps again()
+    {
+        Steps s;
+        if (lit || isPutOff) {
+            s.add(Step::complete);
+            if (lit) {
+                s.add(Step::darken);
+            }
+            s.add(Step::light);
+            s.add(Step::paint);
+            lit = true;
+            isPutOff = false;
+        }
+        return s;
+    }
+
+    /// light() failed, as the monitor was not ready to be told of the mode, and macOS knows the monitor already. It hears nothing yet: the port is dark, layers that come are kept as in any dark, and after a while comes again()
+    Steps putOff()
+    {
+        Steps s;
+        s.add(Step::darken);
+        lit = false;
+        isPutOff = true;
+        return s;
+    }
+
+    /// light() failed. The caller has taken that mode off the list: the monitor goes, and after the rest comes back without it. `wasTold`: whether tellIn has been done.
+    /// `lit` is true here since the step was asked for, so darken() follows: what the port has left of the signal nobody knows, another mode's picture perhaps.
+    Steps failed(bool wasTold)
+    {
+        Steps s;
+        leave(s, wasTold);
+        return s;
+    }
+
+private:
+    void leave(Steps &s, bool wasTold)
+    {
+        s.add(Step::complete);
+        if (lit || isWaiting) {
+            s.add(Step::darken);
+        }
+        s.add(Step::forget);
+        s.add(Step::unpublish);
+        if (wasTold) {
+            s.add(Step::tellOut);
+        }
+        s.add(Step::rest);
+        awaitsDark = wasTold && !dark;
+        rests = 0;
+        plugged = lit = isPutOff = isWaiting = false;
+        mode = 0;
+        resting = true;
+    }
+};
+
+}  // namespace Display
+
+#endif /* PortState_hpp */

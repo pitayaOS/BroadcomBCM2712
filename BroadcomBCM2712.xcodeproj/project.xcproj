@@ -13,6 +13,22 @@
   "files": [
     {
       "kind": "folder",
+      "path": "BroadcomBCM2712Display",
+      "target-membership": [
+        "BroadcomBCM2712Display"
+      ],
+      "membership-exceptions": [
+        {
+          "target": "BroadcomBCM2712Display",
+          "exclusions": [
+            "Info.plist",
+            "SwapReportMethods.inc"
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "folder",
       "path": "BroadcomBCM2712GPIO",
       "target-membership": [
         "BroadcomBCM2712GPIO"
@@ -35,6 +51,21 @@
       "membership-exceptions": [
         {
           "target": "BroadcomBCM2712Clocks",
+          "exclusions": [
+            "Info.plist"
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "folder",
+      "path": "BroadcomBCM2712Sound",
+      "target-membership": [
+        "BroadcomBCM2712Sound"
+      ],
+      "membership-exceptions": [
+        {
+          "target": "BroadcomBCM2712Sound",
           "exclusions": [
             "Info.plist"
           ]
@@ -198,6 +229,13 @@
         },
         {
           "kind": "folder",
+          "path": "Tests/Display",
+          "target-membership": [
+            "CompositorTests"
+          ]
+        },
+        {
+          "kind": "folder",
           "path": "Tests/GPIO",
           "target-membership": [
             "WirelessPinsTests"
@@ -274,6 +312,18 @@
       "name": "Products",
       "children": [
         {
+          "path": "<PRODUCTS>/BroadcomBCM2712Display.kext",
+          "id": "D7FE4AF430D79F840083ADEE",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/CompositorTests.xctest",
+          "id": "D7FE4B0030D79F840083ADEE",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
           "path": "<PRODUCTS>/BroadcomBCM2712GPIO.kext",
           "id": "D7FE4E0230D80A000083ADEE",
           "type": "wrapper.cfbundle",
@@ -282,6 +332,12 @@
         {
           "path": "<PRODUCTS>/BroadcomBCM2712Clocks.kext",
           "id": "D7FE510230D90C000083ADEE",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/BroadcomBCM2712Sound.kext",
+          "id": "D7FE530230D910000083ADEE",
           "type": "wrapper.cfbundle",
           "index": false
         },
@@ -398,6 +454,79 @@
   ],
   "targets": [
     {
+      "name": "BroadcomBCM2712Display",
+      "id": "D7FE4AF330D79F840083ADEE",
+      "product": "Products/BroadcomBCM2712Display.kext",
+      "product-type": "kernel-extension",
+      "build-phases": [
+        "headers",
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Check the instructions and Apple's vtable",
+          "input-paths": [
+            "$(SRCROOT)/Tools/Display/check-kext.py",
+            "$(SRCROOT)/Tools/Display/apple-classes.py",
+            "$(SHARED_TOOLS)/apple_classes.py",
+            "$(SHARED_TOOLS)/vtable.py",
+            "$(SHARED_TOOLS)/check_kext.py",
+            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
+          ],
+          "output-paths": [
+            "$(DERIVED_FILE_DIR)/checked"
+          ],
+          "shell": "/bin/sh",
+          "script": "exec /usr/bin/python3 \"$SRCROOT/Tools/Display/check-kext.py\" \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\" \"$DERIVED_FILE_DIR/checked\"\n"
+        }
+      ],
+      "build-settings": {
+        "ARCHS": "arm64e",
+        "CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER": "NO",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "BroadcomBCM2712Display/Info.plist",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
+        "MACOSX_DEPLOYMENT_TARGET": "26.6",
+        "MARKETING_VERSION": "1.0",
+        "MODULE_NAME": "io.xcr.BroadcomBCM2712Display",
+        "MODULE_VERSION": "1.0.0d47",
+        "OTHER_CFLAGS": [
+          "$(inherited)",
+          "-mcpu=apple-a12",
+          "-mgeneral-regs-only"
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712Display",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "RUN_CLANG_STATIC_ANALYZER": "YES",
+        "SHARED_TOOLS": "$(SRCROOT)/../Shared",
+        "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "WRAPPER_EXTENSION": "kext"
+      }
+    },
+    {
+      "name": "CompositorTests",
+      "id": "D7FE4B0130D79F840083ADEE",
+      "product": "Products/CompositorTests.xctest",
+      "product-type": "bundle.unit-test",
+      "build-phases": [
+        "compile-sources",
+        "frameworks"
+      ],
+      "build-settings": {
+        "CODE_SIGN_IDENTITY": "-",
+        "CODE_SIGN_STYLE": "Manual",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.CompositorTests",
+        "PRODUCT_NAME": "$(TARGET_NAME)"
+      }
+    },
+    {
       "name": "BroadcomBCM2712GPIO",
       "id": "D7FE4E0130D80A000083ADEE",
       "product": "Products/BroadcomBCM2712GPIO.kext",
@@ -507,7 +636,7 @@
         "MODULE_NAME": "io.xcr.BroadcomBCM2712Clocks",
         "MODULE_START": "0",
         "MODULE_STOP": "0",
-        "MODULE_VERSION": "1.0.0d3",
+        "MODULE_VERSION": "1.0.0d4",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
@@ -539,6 +668,60 @@
         "GENERATE_INFOPLIST_FILE": "YES",
         "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.ClocksTests",
         "PRODUCT_NAME": "$(TARGET_NAME)"
+      }
+    },
+    {
+      "name": "BroadcomBCM2712Sound",
+      "id": "D7FE530130D910000083ADEE",
+      "product": "Products/BroadcomBCM2712Sound.kext",
+      "product-type": "kernel-extension",
+      "build-phases": [
+        "headers",
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Check the instructions",
+          "input-paths": [
+            "$(SHARED_TOOLS)/check_kext.py",
+            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
+          ],
+          "output-paths": [
+            "$(DERIVED_FILE_DIR)/checked"
+          ],
+          "shell": "/bin/sh",
+          "script": "if [ -f \"$SHARED_TOOLS/check_kext.py\" ]; then exec /usr/bin/python3 \"$SHARED_TOOLS/check_kext.py\" \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\" \"$DERIVED_FILE_DIR/checked\"; fi\necho \"warning: no ../Shared: the instructions are not checked\"\n"
+        }
+      ],
+      "build-settings": {
+        "ARCHS": "arm64e",
+        "CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER": "NO",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "BroadcomBCM2712Sound/Info.plist",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
+        "MACOSX_DEPLOYMENT_TARGET": "26.6",
+        "MARKETING_VERSION": "1.0",
+        "MODULE_NAME": "io.xcr.BroadcomBCM2712Sound",
+        "MODULE_START": "0",
+        "MODULE_STOP": "0",
+        "MODULE_VERSION": "1.0.0d4",
+        "OTHER_CFLAGS": [
+          "$(inherited)",
+          "-mcpu=apple-a12",
+          "-mgeneral-regs-only"
+        ],
+        "OTHER_CPLUSPLUSFLAGS": "$(OTHER_CFLAGS)",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712Sound",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "RUN_CLANG_STATIC_ANALYZER": "YES",
+        "SHARED_TOOLS": "$(SRCROOT)/../Shared",
+        "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "WRAPPER_EXTENSION": "kext"
       }
     },
     {
@@ -620,7 +803,7 @@
         "MODULE_NAME": "io.xcr.BroadcomBCM2712Mailbox",
         "MODULE_START": "0",
         "MODULE_STOP": "0",
-        "MODULE_VERSION": "1.0.0d3",
+        "MODULE_VERSION": "1.0.0d5",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
@@ -695,7 +878,7 @@
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
         "MODULE_NAME": "io.xcr.BroadcomBCM2712NVMe",
-        "MODULE_VERSION": "1.0.0d14",
+        "MODULE_VERSION": "1.0.0d16",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
@@ -913,7 +1096,7 @@
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
         "MODULE_NAME": "io.xcr.BroadcomBCM2712Watchdog",
-        "MODULE_VERSION": "1.0.0d4",
+        "MODULE_VERSION": "1.0.0d5",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
@@ -982,7 +1165,7 @@
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0.0",
         "MODULE_NAME": "io.xcr.BroadcomBCM2712HEVC",
-        "MODULE_VERSION": "1.0.0d2",
+        "MODULE_VERSION": "1.0.0d4",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
@@ -1040,7 +1223,7 @@
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0.0",
         "MODULE_NAME": "io.xcr.BroadcomBCM2712IOMMU",
-        "MODULE_VERSION": "1.0.0d1",
+        "MODULE_VERSION": "1.0.0d3",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
@@ -1073,6 +1256,7 @@
       ],
       "build-settings": {
         "ARCHS": "arm64",
+        "CODE_SIGNING_ALLOWED": "NO",
         "CODE_SIGN_IDENTITY": "-",
         "CODE_SIGN_STYLE": "Manual",
         "DEVELOPMENT_TEAM": "",
@@ -1108,6 +1292,7 @@
         "DEVELOPMENT_TEAM": "",
         "GENERATE_INFOPLIST_FILE": "YES",
         "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.HEVCTests",
+        "SWIFT_COMPILATION_MODE": "wholemodule",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SWIFT_VERSION": "6.0",
         "SWIFT_STRICT_MEMORY_SAFETY": "YES",

@@ -2,44 +2,41 @@
 
 Keeps the processor of a Raspberry Pi 5 at its full clock under macOS: 2400 MHz instead of 1500. An IOKit driver in C++.
 
-Until 27 December 2026 this kext was called `BCM2712Clocks`. On a Pi it has run under that name only; the code is the same. Take the old one out of the collection before you put this one in: both would match the same node.
-
 **Why it is needed:** the firmware runs the board at full speed for up to a minute after the start. Then it goes down to the lowest rates and stays there until the system asks for more, and macOS never asks. This driver does.
 
-**It only does so with the boot argument `bcm2712-full-clocks=1`.** Without it the driver reads and shows the clocks, and changes nothing. It also needs a function in the kernel, see "What it needs".
+**It does so by itself, from the first start on.** No boot argument is needed; `bcm2712-full-clocks=0` switches it off. **So have a working fan or cooler on the board before you add this kext.** **In macOS only the kexts `RP1` and `RP1Fan` of [RP1](https://github.com/pitayaOS/RP1) turn the Pi's fan.** The driver also needs a function in the kernel, see "What it needs".
 
 ## What works
 
-| What | How far it was tried |
+| What | State |
 |---|---|
-| Showing clocks, temperature and throttling | On a Pi |
-| Full clocks, 2400 MHz for the processor and 910 MHz for the core clock | On Pis with a C1 and with a D0 chip |
-| Asking again when the clock has fallen; holding back during heat or low voltage; giving up after four tries | Unit tests and the simulator. Not needed so far in the measurements on a Pi |
-| Asking for the core clock by itself, if it does not follow | Unit tests and the simulator. On the Pi it followed |
-| A firmware that is silent or refuses | Unit tests and the simulator |
-| Giving the clocks back when the driver ends | Unit tests and the simulator |
-| Hours of full load, or the GPU and all cores busy at once | Not measured |
-| Sleep | Not tried |
+| Showing clocks, temperature and throttling | Works |
+| Full clocks, 2400 MHz for the processor and 910 MHz for the core clock | Works with a C1 and with a D0 chip |
+| Asking again when the clock has fallen; holding back during heat or low voltage; giving up after four tries | Experimental |
+| Asking for the core clock by itself, if it does not follow | Experimental. As a rule it follows |
+| A firmware that is silent or refuses | Experimental |
+| Giving the clocks back when the driver ends | Experimental |
+| Hours of full load, or the GPU and all cores busy at once | Experimental: how hot the board gets then is not known |
+| Overclocking | Experimental, see "Boot arguments" |
+| Sleep | Not supported yet |
 
-The simulator is macOS in QEMU, with a small kext that plays the kernel's function and the firmware. Those tests are not public yet; the 36 unit tests are. Both share one model of the firmware: where the model is wrong, neither notices.
-
-**What it brings,** on one Pi with a D0 chip and a fan, 17 minutes for each column:
+**What it brings,** measured on a board with a D0 chip and a fan:
 
 | | Without | With |
 |---|---|---|
-| Processor and core clock, at every reading | 1500 and 500 MHz | 2400 and 910 MHz |
+| Processor and core clock | 1500 and 500 MHz | 2400 and 910 MHz |
 | A fixed calculation on one core | 600 ms | 375 ms |
 | One access anywhere in 64 MiB | 134 ns | 111 ns |
 | Hottest in five minutes of load on four cores | 51.6 degrees | 57.6 degrees |
 | At rest | 40.0 to 41.7 degrees | 41.7 to 42.8 degrees |
 
-The firmware reported no throttling in either. The clock stays up at rest, too. How much more power that takes was not measured. **Have a working fan or cooler before you switch it on.**
+In this measurement the firmware reports no throttling in either. With another cooler, in a case or under longer load it may. The clock stays up at rest, too. That takes more power; how much is not known. **If the board gets too hot or its voltage too low, the firmware slows it down by itself,** and the driver then waits: see "How it works".
 
 ## What it needs
 
 **1. The node.** A node of the device tree with `compatible = "raspberrypi,bcm2712-firmware"`, usually named `firmware`. It is in `raspberrypi/bcm2712.dtsi` of [pitayaOS/DeviceTrees](https://github.com/pitayaOS/DeviceTrees). [BroadcomBCM2712Mailbox](BroadcomBCM2712Mailbox.md) uses the same node. The two run side by side, in either order, and neither needs the other.
 
-**2. The kernel's function.** The driver asks the firmware through `callPlatformFunction("bcm2712-firmware")`, which the kernel's platform expert has to offer. Apple's kernel does not; [pitayaOS/xnu](https://github.com/pitayaOS/xnu) does, and lets all of this driver's questions through. [BroadcomBCM2712Mailbox](BroadcomBCM2712Mailbox.md) says how it is called. **Without it this driver starts but can do nothing:** all rates stay 0. These are the tags; a kernel that filters has to let them through:
+**2. The kernel's function.** The driver asks the firmware through `callPlatformFunction("bcm2712-firmware")`, which the kernel's platform expert has to offer. Apple's kernel does not; [pitayaOS/xnu](https://github.com/pitayaOS/xnu) does, and lets all of this driver's questions through. [BroadcomBCM2712Mailbox](BroadcomBCM2712Mailbox.md) says how it is called. **Without it this driver starts but can do nothing:** the log says `no question reaches the firmware, the kernel may lack bcm2712-firmware: nothing is asked for`, `State` is `nothing asked: no question reaches the firmware`, and all rates stay 0. These are the tags; a kernel that filters has to let them through:
 
 | Tag | What |
 |---|---|
@@ -47,18 +44,20 @@ The firmware reported no throttling in either. The clock stays up at rest, too. 
 | 0x00030047 | A clock, measured |
 | 0x00030006 | The temperature |
 | 0x00030080 | A text, here only `get_throttled` |
-| 0x00038002 | **Set a clock's rate.** The only one that changes something, and only sent with the boot argument |
+| 0x00038002 | **Set a clock's rate.** The only one that changes something. Never sent with `bcm2712-full-clocks=0` |
 
 ## Boot arguments
 
-| Argument | What |
-|---|---|
-| `bcm2712-full-clocks=1` | Ask for the full clocks. Any other number is as none |
-| `bcm2712-log=1` | A line in the log for each measurement. Other drivers of this project know the argument, too |
+None is needed. These are for switching off and for the log:
 
-Nothing is stored. Leave the argument out at the next start, and the board is as before. There is no way for an app to set a clock.
+| Argument | What for | What |
+|---|---|---|
+| `bcm2712-full-clocks=0` | Switching off | The driver reads and shows the clocks, and changes nothing. `bcm2712-full-clocks=1` is the same as no argument |
+| `bcm2712-log=1` | The log | A line for each measurement. Other drivers of this project know the argument, too |
 
-**If you overclock:** the driver asks for the largest rate that the firmware names, whatever that is, up to 4000 MHz. So a higher `arm_freq` in `config.txt` should be asked for as well. That was not tried.
+Nothing is stored: start with the 0, and the board is as without the driver. There is no way for an app to set a clock.
+
+**If you overclock:** this is experimental. The driver asks for the largest rate that the firmware names, whatever that is, up to 4000 MHz. So it should ask for a higher `arm_freq` in `config.txt` as well.
 
 ## Does it work?
 
@@ -66,7 +65,7 @@ Nothing is stored. Leave the argument out at the next start, and the board is as
 
 | Property | What |
 |---|---|
-| `State` | `full clocks` is what you want. `only reads`: the boot argument is missing. Others say why nothing is asked, for example `slowed down by the firmware` or `the firmware does not answer` |
+| `State` | `full clocks` is what you want. `only reads`: it is switched off by the boot argument. Others say why nothing is asked, for example `slowed down by the firmware` or `the firmware does not answer` |
 | `ARM Last Measured (Hz)`, `Core Last Measured (Hz)` | What the clocks really run at. Also `Largest`, `Smallest` and `Last Asked` |
 | `Temperature (1/1000 C)` | From the last measurement |
 | `Throttled Now`, `Throttled Since the Start` | Bits: 1 low voltage, 2 the processor's rate limited, 4 throttled, 8 soft limit of the temperature |
@@ -103,6 +102,6 @@ Tools/build.sh test Clocks      # the unit tests
 | 2400 and 910 MHz, 1500 and 500 MHz, the minute at full speed after the start | Raspberry Pi's documentation, `config.txt` |
 | The bits of `get_throttled` | Raspberry Pi's documentation, `vcgencmd` |
 | The tag for texts | The source of `vcgencmd` in Raspberry Pi's `utils` (BSD-3-Clause), see [BroadcomBCM2712Mailbox](BroadcomBCM2712Mailbox.md) |
-| A measurement's answer has 0 where others repeat the clock's number | Seen on a Pi 5 |
+| A measurement's answer has 0 where others repeat the clock's number | The answers of a Pi 5's firmware |
 | How two drivers share a node | Apple's XNU: `IOService.cpp` |
 | The pauses, the number of tries | Our choice |

@@ -7,8 +7,9 @@
 //
 //  The kext around the Block (Block.hpp): the block's registers, the table's memory, two locks, and the memory of whoever asks for an address.
 //
-//  The service sits on the device tree's node of the decoder's block and of no other, and touches the block only with the boot argument
-//  iommu=decoder. The table's layout is that which was read on a Raspberry Pi 5 under Linux (DecoderLayout.hpp).
+//  The service sits on the device tree's node of the decoder's block and of no other. If the tree names the chip's step it offers itself, and touches the block when
+//  the decoder's driver asks for it; iommu=off switches it off (Choice.hpp). The table's layout is that which was read on a Raspberry Pi 5 under
+//  Linux (DecoderLayout.hpp).
 //
 //  Two locks, never held together. The block's: one for every block of the chip, as three of them share the cache unit; the Block is called with
 //  it held and nowhere else, and the kext's own books are read and written with it held. The wiring's: around what the kext does to a caller's
@@ -28,6 +29,7 @@
 #include "Power.hpp"
 #include "DecoderLayout.hpp"
 #include "RecordedValues.hpp"
+#include "Choice.hpp"
 
 // How our drivers print (../PiLog/PiLog.h): errors and basic lines always and on the serial port, the rest as detail
 #define PI_LOG_NAME "BroadcomBCM2712IOMMU"
@@ -177,9 +179,9 @@ public:
         return value;
     }
     /// The start's accesses go to the log, each BEFORE it is made: if one never comes back, the log's last line names it. What is written is not
-    /// told. The log goes out by itself, behind whatever else is waiting for the serial port, and no kext can ask whether a line has left. So each
-    /// gets some time: at 115200 baud 100 ms are more than 1000 characters. All of it is far below the guard's 15 s, and below the 3 s for which
-    /// another holder waits for the guard (Power.hpp)
+    /// told. The log goes out by itself, behind whatever else is waiting for the serial port, and no kext can ask whether a line has left. So with
+    /// log-iommu=3, for a board on which this is tried for the first time, each gets some time: at 115200 baud 100 ms are more than 1000
+    /// characters. All of it is far below the guard's 15 s, and below the 3 s for which another holder waits for the guard (Power.hpp)
     enum : uint32_t { kTold = 16, kLeaves = 100 };
     uint32_t fTold = 0;
     bool fTell = true;
@@ -188,7 +190,9 @@ public:
         if (!fTell || fTold >= kTold) return false;
         fTold++;
         PiDetail("access %u: %s, %s +0x%x", fTold, what, where == Where::cache ? "the cache unit" : "the block", place);
-        IOSleep(kLeaves);
+#if PI_LOG_MAX > 1
+        if (gPiLogLevel >= 3) IOSleep(kLeaves);     // log-iommu=3
+#endif
         return true;
     }
     void stored(uint64_t first, uint64_t bytes) override { store(first, bytes); }
@@ -560,6 +564,7 @@ IOReturn BroadcomBCM2712IOMMUDriver::callPlatformFunction(const OSSymbol *functi
 {
     if (functionName && functionName->isEqualTo(kBroadcomBCM2712IOMMUMap)) return map(static_cast<IOMemoryDescriptor *>(param1), static_cast<uint64_t *>(param2));
     if (functionName && functionName->isEqualTo(kBroadcomBCM2712IOMMUUnmap)) return param1 ? unmap(*static_cast<uint64_t *>(param1)) : kIOReturnBadArgument;
+    if (functionName && functionName->isEqualTo(kBroadcomBCM2712IOMMUBegin)) return fFound ? begin() : kIOReturnNotReady;
     return IOService::callPlatformFunction(functionName, waitForFunction, param1, param2, param3, param4);
 }
 
@@ -567,6 +572,7 @@ void BroadcomBCM2712IOMMUDriver::free()
 {
     if (fParts) delete fParts;
     fParts = nullptr;
+    OSSafeReleaseNULL(fGuard);
     IOService::free();
 }
 
@@ -577,19 +583,19 @@ bool BroadcomBCM2712IOMMUDriver::start(IOService *provider)
 {
     PiLogStart();
     Layout layout;
-    char asked[16] = "";
-    PE_parse_boot_argn("iommu", asked, sizeof(asked));
-    const bool only = strcmp(asked, "map") == 0;    // iommu=map: all that comes before the first access, and no access. For a simulator
-    // A simulator's device tree marks what it has no hardware for
-    if (provider->getProperty("no-hardware") && !only) return false;
+    const BCM2712Choice::Choice choice = BCM2712Choice::choose("iommu", provider);
+    const bool only = choice == BCM2712Choice::Choice::map;                 // iommu=map: all that comes before the first access, and no access. For a simulator
+    if (choice == BCM2712Choice::Choice::off) return false;
     // Only the decoder's block
     OSData *reg = OSDynamicCast(OSData, provider->getProperty("reg"));
     if (!reg || !isDecodersBlock(reg->getBytesNoCopy(), reg->getLength())) {
         PiBasic("this node is not the decoder's block: left alone");
         return false;
     }
-    // Nothing without the boot argument iommu=decoder
-    if (!only && strcmp(asked, "decoder") != 0) return false;
+    if (!only && choice != BCM2712Choice::Choice::work) {
+        BCM2712_LEFT_ALONE(provider, choice);
+        return false;
+    }
     layout = BroadcomBCM2712IOMMU::decoderLayout();
     if (!layout.known()) {
         PiError("the layout of the block's table is not known: the block is left alone");
@@ -612,7 +618,8 @@ bool BroadcomBCM2712IOMMUDriver::start(IOService *provider)
         PiBasic("MAP: %s; no register was touched", good ? "RIGHT, the table made, the block's registers and the cache unit's mapped" : "WRONG");
         return true;                                // and it offers nothing: registerService() is not called
     }
-    // The rest when the guard's service is there: found(). Nothing waits for it here, as this is a thread of the kernel's matching
+    // The service is offered when the guard's is there: found(). Nothing waits for it here, as this is a thread of the kernel's matching
+    PiBasic("waits for the watchdog's guard");
     OSDictionary *matching = serviceMatching(kBCM2712GuardClass);
     if (matching) fNotifier = addMatchingNotification(gIOFirstMatchNotification, matching, [](void *me, void *, IOService *service, IONotifier *) {
         static_cast<BroadcomBCM2712IOMMUDriver *>(me)->found(service);
@@ -631,27 +638,41 @@ void BroadcomBCM2712IOMMUDriver::stop(IOService *provider)
     IOService::stop(provider);
 }
 
-/// The guard's service has come: the clock on, the guard set, the block started, the guard taken back. The service can be found by others only if
-/// the block was started
+/// The guard's service has come: whoever needs the block can find the service, and start the block. NOTHING IS TOUCHED BEFORE SOMEBODY ASKS FOR IT
 void BroadcomBCM2712IOMMUDriver::found(IOService *guard)
 {
     if (!OSCompareAndSwap(0, 1, &fFound)) return;
+    guard->retain();                                // given back in free()
+    fGuard = guard;
+    PiBasic("the decoder's block is not touched before the decoder's driver asks for it");
+    registerService();
+}
+
+/// kBroadcomBCM2712IOMMUBegin: the clock on, the guard set, the block started, the guard taken back. Once: what went wrong is not tried again
+IOReturn BroadcomBCM2712IOMMUDriver::begin()
+{
+    if (!OSCompareAndSwap(0, 1, &fAsked)) return kIOReturnBusy;
     BCM2712PiFirmware firmware;
     BCM2712PiGuard watchdog;
-    watchdog.service = guard, watchdog.holder = this;
+    watchdog.service = fGuard, watchdog.holder = this;
     BCM2712Power power(firmware, watchdog);
     const bool on = power.begin();
     for (uint32_t k = 0; const BCM2712Clock::Said *one = power.said(k); k++)
         PiDetail("the clock, question 0x%x: %s {%u, %u, %u}", one->tag, one->came ? "answered" : "NO ANSWER", one->words[0], one->words[1], one->words[2]);
-    if (!on) return PiError("the decoder's clock is not known to be on: the block is left alone");
-    if (!power.enter()) return PiError("no guard: the block is left alone");
+    if (!on || !power.enter()) {
+        PiError("%s: the block is left alone", on ? "no guard" : "the decoder's clock is not known to be on");
+        return kIOReturnNotReady;
+    }
     fParts = Parts::make(BroadcomBCM2712IOMMU::decoderLayout());
     if (fParts) static_cast<HardwareMachine *>(fParts->machine)->fTell = false;
     if (!power.leave()) PiError("THE WATCHDOG COULD NOT BE TAKEN BACK: this Pi will start anew");
-    if (!fParts) return PiError("the decoder's block: not started");
+    if (!fParts) {
+        PiError("the decoder's block: not started");
+        return kIOReturnNotResponding;
+    }
     PiBasic("the decoder's block: started, device addresses from 0x%llx", fParts->block->base());
     gBlock.take();
     fServes = true;
     gBlock.give();
-    registerService();
+    return kIOReturnSuccess;
 }

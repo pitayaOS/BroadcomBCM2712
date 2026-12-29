@@ -6,7 +6,7 @@
 //  SPDX-License-Identifier: Apache-2.0
 //
 //  Runs Controller.hpp against a model that has the registers and sends addresses through them, as EDK2's code for the Pi 5 describes them. The
-//  model shares no constant with the driver; keep it so. Where a Pi has shown itself different, the model follows the Pi, and says so there.
+//  model shares no constant with the driver; keep it so. Where a Pi is different, the model follows the Pi, and says so there.
 //
 
 #import <XCTest/XCTest.h>
@@ -116,7 +116,7 @@ struct Model {
     }
 
     /// Whether `bus` is in the window through which processors reach devices: a device's access to it goes down to devices, as a bridge
-    /// does, and never into memory (seen on a Pi: writes failed with "Data Transfer Error" and reads lost their data in that GiB)
+    /// does, and never into memory (on a Pi writes fail with "Data Transfer Error" and reads lose their data there)
     bool towardsDevices(uint64_t bus) const
     {
         for (uint32_t i = 0; i < 4; i++) {
@@ -194,8 +194,8 @@ struct Surroundings {
             model->phy.clear();
             model->phyByFirmware = false;
         }
-        // 0x00b8, what the link is capable of, takes nothing: a Pi kept 00655812 when 00655813 was written. Its speed is that of
-        // 0x04dc: 2 in both as the firmware leaves them, 3 in both under Linux at 8 GT/s, on two Pis
+        // 0x00b8, what the link is capable of, takes nothing: a Pi keeps 00655812 when 00655813 is written. Its speed is that of
+        // 0x04dc: 2 in both as the firmware leaves them, 3 in both under Linux at 8 GT/s
         if (offset == 0xdc && offset != model->stuck) {                                                   // upper half: PCI Express's Link Status 2. Bit 5 goes when 1 is written, the others only show
             const uint32_t old = model->get(offset);
             model->registers[offset] = (old & 0xffff0000 & ~(value & 0x00200000)) | (value & 0xffff);
@@ -359,7 +359,7 @@ using PCIe::Window;
     XCTAssertTrue(m.model.written.empty());
 }
 
-/// The registers of a Pi 5 as Linux had set them up, against the windows that it named. For processors: from 0x1b80000000 to 0x80000000 on the bus, up to 0x1bffffffff, and from 0x1800000000 to
+/// The registers of a Pi 5 as Linux sets them up, against the windows that it names. For processors: from 0x1b80000000 to 0x80000000 on the bus, up to 0x1bffffffff, and from 0x1800000000 to
 /// 0x400000000, up to 0x1b7fffffff. For devices: from 0x1000000000 to 0, 64 GiB, and from 0xfffffff000 to 0x1000131000, 4 KiB. The link: 8 GT/s, one lane
 - (void)testARealPi
 {
@@ -489,7 +489,7 @@ using PCIe::Window;
     XCTAssertTrue(m.model.writes.empty());
 }
 
-/// The firmware states that the bridge has met or may meet, and the drive's link and answers after the set-up. A model of the chip, so these
+/// The states in which a firmware may leave the controller, and the drive's link and answers after the set-up. A model of the chip, so these
 /// show the order and the values; whether the chip agrees, only the Pi can show.
 static const std::map<uint32_t, uint32_t> kNothing = { { 0x0000, 0x271214e4 }, { 0x4304, 0x08000000 } };          // never touched: the PHY off
 static const std::map<uint32_t, uint32_t> kFirmwareWithDrive = { { 0x0000, 0x271214e4 }, { 0xb8, 0x00655812 }, { 0xbc, 0x90110000 }, { 0xdc, 0x00010002 }, { 0x4dc, 0x00315a12 }, { 0x4008, 0xa8003000 }, { 0x400c, 0x80000000 },
@@ -691,7 +691,7 @@ static const Window kOverMemory = { 0x18'0000'0000, 0x8000'0000, 0x4000'0000 }; 
     XCTAssertEqual(none.model.outs, 3u);
 }
 
-/// A link that does not come up at first, as seen on a Pi: with 2 there are three tries, with 3 one more before them. The result is that of a start
+/// A link that does not come up at first: with 2 there are three tries, with 3 one more before them. The result is that of a start
 /// that was good at once, each failure says what the link looked like, and an empty slot ends soon
 - (void)testALinkThatIsMissedIsTriedAgain
 {
@@ -996,7 +996,7 @@ static const Window kOverMemory = { 0x18'0000'0000, 0x8000'0000, 0x4000'0000 }; 
     XCTAssertEqual(spoken({ well, unsteady, well, with(&PCIe::Watched::link, 0x9), unsteady }), "....");
 }
 
-/// The values are from starts without a fault, on two Pis and in QEMU.
+/// The values are those of starts without a fault, on a Pi (`one` and `other`) and in QEMU.
 - (void)testWhatTheWatchSpeaksOf
 {
     constexpr PCIe::Watched one = { 0x0010, 0, 0, 0x9012, 0x0010, 0x0003e0bf }, other = { 0x0010, 0, 0, 0x9012, 0x0011, 0x0003e0b0 }, qemu = { 0x0010, 0, 0, 0x2011, 0x0010, 0 };

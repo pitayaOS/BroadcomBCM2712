@@ -185,8 +185,8 @@ public:
 /// Looks once at each namespace of a drive and stays nowhere. One on the drive of our own driver is marked as the Mac's own storage, `EmbeddedDeviceTypeRoot`, as Apple's drivers mark theirs. macOS's installer looks for
 /// it above the partition with the recovery system, and without it gives up: "Failed to find SFR recovery volume" (MobileSoftwareUpdateErrorDomain 1256). The kernel's sandbox looks for it, too, to protect the volumes
 /// of that partition and of iBoot's as on a Mac. `bcm2712-nvme-external=1` leaves it out.
-/// NEVER START macOS FROM THE RECOVERY PARTITION ITSELF with it: the sandbox then has its volumes twice, with other entitlements, and the kernel panics (seen on a Pi, 2026-12-27). A recovery system runs from a disk in memory
-/// (rd=md0, and no boot-uuid that names that partition), as the sandbox expects it; so it does on a Pi since then
+/// NEVER START macOS FROM THE RECOVERY PARTITION ITSELF with it: the sandbox then has its volumes twice, with other entitlements, and the kernel panics. A recovery system runs from a disk in memory
+/// (rd=md0, and no boot-uuid that names that partition), as the sandbox expects it
 class BroadcomBCM2712NVMeInternal : public IOService {
     OSDeclareDefaultStructors(BroadcomBCM2712NVMeInternal)
 

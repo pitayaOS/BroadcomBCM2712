@@ -7,7 +7,7 @@
 //
 //  The last reads, and commands to the administrator's queue, that took long, and what else the drive had to do meanwhile. No kernel dependencies, for the unit tests.
 //
-//  On one of our Pis 150 to 180 reads of a start take 0.9 to 1.0 s, the longest 999.71 ms in two starts (2026-12-26), and Ages.hpp can't say whether they come in one bunch or one by one, in a queue behind others
+//  With a Samsung 970 EVO Plus 150 to 180 reads of a start take 0.9 to 1.0 s each, for a reason that is not known, and Ages.hpp can't say whether they come in one bunch or one by one, in a queue behind others
 //  or alone, after a rest or at work, and at which places. This says it. It only counts and reads the clock; no drive is asked.
 //
 

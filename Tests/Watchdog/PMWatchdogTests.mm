@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "../../BroadcomBCM2712Watchdog/WatchdogChoice.h"
 #include "../../BroadcomBCM2712Watchdog/WatchdogHardware.h"
 
 namespace {
@@ -194,6 +195,55 @@ using Hardware = WatchdogHardware<PMBlock>;
     Hardware::run(pm, 16000);                       // and it can be switched on again
     XCTAssertTrue(Hardware::isOn(pm));
     XCTAssertEqual(Hardware::left(pm), 15999u);
+}
+
+- (void)testWhoeverTypesNothingHasTheKernelWatchedOnly
+{
+    using WatchdogChoice::way, WatchdogChoice::Way;
+    XCTAssert(way(false, 0, false) == Way::kernelOnly);
+    XCTAssert(way(false, -1, false) == Way::kernelOnly);    // the number means nothing if there is none
+    XCTAssert(way(true, -1, false) == Way::off);
+    XCTAssert(way(true, -1, true) == Way::off);             // as loaders give them
+    XCTAssert(way(false, 0, true) == Way::macOSToo);
+    for (int64_t number : { INT64_C(0), INT64_C(1), INT64_C(0x208), INT64_C(0xffffffff) }) {
+        XCTAssert(way(true, number, false) == Way::macOSToo);
+        XCTAssert(way(true, number, true) == Way::macOSToo);
+    }
+}
+
+- (void)testTheLogSaysMacOSIsWatchedOnlyIfItIs
+{
+    using WatchdogChoice::said, WatchdogChoice::way;
+    const auto line = [](bool hasNumber, int64_t number, bool hasNoIOKit) { return std::string(said(way(hasNumber, number, hasNoIOKit), hasNumber, number)); };
+    XCTAssert(line(false, 0, false) == "started for the kernel only, as no boot argument asks for more");
+    XCTAssert(line(false, 0, true) == "started, watches macOS too (boot-arg -wdt-no-iokit)");
+    XCTAssert(line(true, -1, true) == "not switched on (boot-arg wdt=-1)");
+    for (bool hasNoIOKit : { false, true }) {
+        for (int64_t number : { 0x8, 0x38, 0x308 }) {
+            XCTAssert(line(true, number, hasNoIOKit) == "started, watches macOS too (boot-arg wdt)");
+        }
+        for (int64_t number : { 0, 1, 0x10, 0x300 }) {      // Apple's class looks at bit 3 only
+            XCTAssert(line(true, number, hasNoIOKit) == "started for the kernel only, as boot-arg wdt has no 8 in it (wdt=-1 is off)");
+        }
+    }
+}
+
+- (void)testAWatchdogThatWasLeftOnDoesNotRestartTheBoard
+{
+    PMBlock pm;
+    XCTAssertFalse(WatchdogChoice::stopWhatIsLeft<Hardware>(pm));
+    XCTAssertTrue(pm.writes.empty());               // nothing to stop, nothing written
+    pm.rstc = 0x122;
+    pm.wdog = 0x80;                                 // 2 ms
+    XCTAssertTrue(WatchdogChoice::stopWhatIsLeft<Hardware>(pm));
+    pm.pass(100);
+    XCTAssertFalse(pm.wasReset);
+
+    Hardware::run(pm, Hardware::kLongest);          // ours, which begins after it, has its full time
+    pm.pass(4);
+    XCTAssertFalse(pm.wasReset);
+    XCTAssertEqual(Hardware::left(pm), 11999u);
+    XCTAssertTrue(pm.violations.empty());
 }
 
 @end

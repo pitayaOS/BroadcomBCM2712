@@ -98,11 +98,11 @@ struct Drive {
     XCTAssertEqual(taken.rests, 19);
 }
 
-/// One command that the drive does not answer, while the answers to others are being taken: found in QEMU, where a single look blamed the mask
+/// One command that the drive does not answer, while the answers to others are being taken: a single look would blame the mask
 - (void)testOnlyWhatLastsHoldsACommandUp
 {
     const int times[] = { 1, 8, 19 };
-    for (int changesAfter : times) {                            // 8: 40 ms, longer than Apple's handler was seen to take
+    for (int changesAfter : times) {                            // 8: 40 ms, longer than the 38 ms that Apple's handler can take
         Drive masked, asking, silent;
         masked.masked = 1;
         asking.state = 0x0018;

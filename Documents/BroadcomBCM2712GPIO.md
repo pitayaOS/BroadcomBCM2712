@@ -10,27 +10,25 @@ The 40 pins of the board's header are not here: they belong to RP1, the Pi's I/O
 
 ## What works
 
-| What | How it was tried |
+| What | State |
 |---|---|
-| Wi-Fi's pins and power line, C1 chip | On a Pi: two starts, joined its network in both, once for more than two hours. Little was sent, so a heavy load is not tried with this version |
-| Wi-Fi's pins, D0 chip | Unit tests. Read on a Pi with a D0 chip, under Linux, the registers held the values of the table below. This driver has not set them there yet |
-| Bluetooth's pins and power line, C1 and D0 chip | On a Pi, both: the chip starts and runs at 3,000,000 baud, and macOS has Bluetooth on. No device was connected with this version |
-| All twelve pins, from every state to every state: no other bit changes, no wrong level on the way | Unit tests, against a model of the registers |
-| Every call and every error, four threads at once | In the simulator (QEMU). Those tests are not public yet |
-| No node, or a wrong name in `pin-layout` | In the simulator: there is no service, and the caller's wait ends at its time limit |
-| C0 chip | Not tried. The driver treats it as a C1 |
-| Sleep | Not there: the driver has no power management |
+| Wi-Fi's pins and power line, C1 chip | Works with light traffic. A heavy load is experimental |
+| Wi-Fi's pins and power line, D0 chip | Experimental |
+| Bluetooth's pins and power line, C1 and D0 chip | Works: the chip starts and runs at 3,000,000 baud. For devices see [BroadcomBCM2712UART](BroadcomBCM2712UART.md) |
+| Several callers at once | Experimental |
+| C0 chip | Experimental: the driver treats it as a C1 |
+| Sleep | Not supported yet: the driver has no power management |
 
 ## What you need
 
 - A kernel collection with this kext, and with the drivers that call it.
-- The node `DeviceTree/gpio.dtsi`, under `arm-io`.
-- **The right `pin-layout` in that node:** `c0` for a C0 or C1 chip, `d0` for a D0. The loader has to put in what fits the board. The driver cannot check it, and with the wrong one it changes the functions and pulls of other pins of the board. The Pi's own device tree says which it is: the pin controller at 0x7d504100 has the `compatible` `brcm,bcm2712d0-pinctrl` on a D0, and `brcm,bcm2712-pinctrl` or `brcm,bcm2712c0-pinctrl` on the others. The file here has a `?`, with which the driver does not start.
+- The node `DeviceTree/gpio.dtsi`, under `arm-io`. The tree in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) has it already: add it only to a tree that has none, never twice.
+- **The right `pin-layout` in that node:** `c0` for a C0 or C1 chip, `d0` for a D0. With the tree of DeviceTrees there is nothing to do: [planckBoot](https://github.com/pitayaOS/planckBoot) puts the right one in at each start. In a tree of your own write it yourself. The driver cannot check it, and with the wrong one it changes the functions and pulls of other pins of the board. The Pi's own device tree says which it is: the pin controller at 0x7d504100 has the `compatible` `brcm,bcm2712d0-pinctrl` on a D0, and `brcm,bcm2712-pinctrl` or `brcm,bcm2712c0-pinctrl` on the others. The file here has a `?`, which planckBoot's `pack.py` refuses. With another loader the driver does not start then: there is no service, and a caller's wait ends at its time limit.
 
 | Property | Meaning |
 |---|---|
 | `compatible` | `brcm,bcm2712-gpio` |
-| `pin-layout` | `c0` or `d0`. With anything else the driver does not start |
+| `pin-layout` | `c0` or `d0`. With anything else the driver does not start. [The display](BroadcomBCM2712Display.md) and [the video decoder](BroadcomBCM2712HEVC.md) read it here, too, to know the chip |
 | `registers` | For the reader only: the driver has both addresses itself |
 | `no-hardware` | For a simulator without these registers: the driver uses memory in their place. Never on a Pi |
 

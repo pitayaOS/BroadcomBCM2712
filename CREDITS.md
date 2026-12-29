@@ -1,6 +1,6 @@
 # Credits
 
-What the drivers know about the hardware comes from the documents and sources below, and from measurements on Raspberry Pis. Facts were taken, in two cases an order of steps (EDK2 for PCI Express; FreeBSD and NetBSD for the watchdog) and in one a way to measure (FreeBSD). Each driver's page in `Documents/` says which fact is from where, under "Sources". The order for the video decoder and its memory unit is from our own recordings.
+What the drivers know about the hardware comes from the documents and sources below, and from measurements on Raspberry Pis. Facts were taken, in two cases an order of steps (EDK2 for PCI Express; FreeBSD and NetBSD for the watchdog) and in one a way to measure (FreeBSD). Each driver's page in `Documents/` says which fact is from where, under "Sources". The order for the video decoder, its memory unit, the display's ports and their sound is from our own recordings.
 
 ## Hardware
 
@@ -18,10 +18,13 @@ What the drivers know about the hardware comes from the documents and sources be
 | [EDK2](https://github.com/tianocore/edk2-platforms): `Bcm2836.h` | BSD-2-Clause-Patent, Copyright (c) 2019, ARM Limited; 2017, Andrei Warkentin; 2016, Linaro Limited | The same, to compare |
 | Linux: the binding `brcm,bcm7271-uart.yaml` | GPL-2.0-only OR BSD-2-Clause, used under BSD-2-Clause | That this port is based on an 8250 |
 | The Raspberry Pi 5's device tree, as its firmware hands it to a kernel | read as a description of the board | Addresses, interrupts, clocks, pulls |
-| Raspberry Pi: the [documentation of its computers](https://www.raspberrypi.com/documentation/computers/), the firmware's wiki, "Mailbox property interface" | documents | Clocks, throttling, the firmware's tags |
+| Raspberry Pi: the [documentation of its computers](https://www.raspberrypi.com/documentation/computers/), the firmware's wiki, "Mailbox property interface" | documents | Clocks, throttling, the firmware's tags, the bootloader's settings |
 | [HM](https://vcgit.hhi.fraunhofer.de/jvet/HM), the reference software of H.265: `ContextModel.cpp`, `TDecSbac.cpp`, `TDecCAVLC.cpp`, `ContextTables.h` | BSD-3-Clause, Copyright (c) 2010-2026, ITU/ISO/IEC | How the context variables start, and the 462 start values, to compare |
 | The standard ITU-T H.265, version 9 of September 2023 | document | How a film's headers are read; the start values and scaling lists that the video decoder is given |
-| Our own recordings of what Linux wrote to the video decoder, its memory unit and the firmware's mailbox on a Raspberry Pi 5, and what it read there | facts, seen from outside. Linux's driver was not read | All else that is known of the decoder and its memory unit, also the order of the accesses |
+| Our own recordings of what Linux wrote to the video decoder, its memory unit, the display's registers and the firmware's mailbox on a Raspberry Pi 5, and what it read there | facts, seen from outside. Linux's drivers were not read | All else that is known of the decoder, its memory unit, the display and its sound, also the order of the accesses |
+| VESA's EDID, DMT, DisplayID and E-DDC; CTA-861; HDMI 1.3a, 1.4b and 2.0; the I2C specification; ITU-R BT.709; IEC 61966-2-1 | documents | A monitor's modes and its data line; the packets to it, scrambling, colours; N and CTS for sound |
+| [libdisplay-info](https://gitlab.freedesktop.org/emersion/libdisplay-info) and [edid-decode](https://git.linuxtv.org/v4l-utils.git) | MIT | How they read the timings of DisplayID |
+| IEC 60958; Raspberry Pi's data sheet of the BCM2711, "DMA4" | documents | The frames of sound; the DMA channel that brings them to the port |
 | The PCI Express Base Specification; the NVMe standard; Texas Instruments' data sheet of the TL16C750E | documents | The link and its errors; the drive's rest; CTS in loopback |
 
 | File | Follows |
@@ -32,11 +35,15 @@ What the drivers know about the hardware comes from the documents and sources be
 | `BroadcomBCM2712UART/UART.hpp` | OpenBSD, FreeBSD |
 | `BroadcomBCM2712Watchdog/WatchdogHardware.h` | FreeBSD, NetBSD, EDK2 |
 | `BroadcomBCM2712Mailbox/Mailbox.hpp` | `vcgencmd`; EDK2 |
+| `BroadcomBCM2712Mailbox/BootloaderFilter.hpp` | Raspberry Pi's documentation: the bootloader's keys and the filters in brackets |
 | `BroadcomBCM2712Clocks/Clocks.hpp` | the firmware's wiki; `vcgencmd`; Raspberry Pi's documentation |
+| `BroadcomBCM2712Display/PortWords.hpp`, `PortProgram.hpp`, `PictureList.hpp`, `PointerList.hpp` | our recordings; HDMI and CTA-861 for the packets |
+| `BroadcomBCM2712Display/Monitor.hpp`, `DataLine.hpp` | VESA, CTA-861, HDMI; libdisplay-info and edid-decode for DisplayID; I2C, and `pinctrl` for the pins |
+| `BroadcomBCM2712Sound/HdmiSound.hpp`, `Frames.hpp`, `SoundDMA.hpp`, `SoundPort.hpp` | HDMI and CTA-861; IEC 60958; the data sheet of the BCM2711; our recordings |
 | `BroadcomBCM2712HEVC/List.hpp`, `Registers.hpp`, `Decoder.hpp`, `Strips.hpp` | our recordings; H.265; HM for the start of the context variables in `List.hpp` |
-| `BroadcomBCM2712HEVC/RecordedValues.hpp` | H.265: 462 start values, in the order that our recordings show; our recordings: 3 values of a status, as they were, whose meaning nobody has explained to us |
+| `BroadcomBCM2712HEVC/RecordedValues.hpp` | H.265: 462 start values, in the order that our recordings show; our recordings: 3 values of a status, as they were, whose meaning is not known |
 | `BroadcomBCM2712IOMMU/Block.hpp`, `DecoderLayout.hpp` | our recordings, and the memory unit's table as it lay in the memory of a Raspberry Pi 5 |
-| `BroadcomBCM2712IOMMU/RecordedValues.hpp` | our recordings: 9 values written and 3 read, as they were, whose meaning nobody has explained to us |
+| `BroadcomBCM2712IOMMU/RecordedValues.hpp` | our recordings: 9 values written and 3 read, as they were, whose meaning is not known |
 | `BroadcomBCM2712IOMMU/Clock.hpp` | our recordings; the firmware's wiki |
 | `HEVCHelper/Parser/` | H.265 |
 
@@ -50,13 +57,15 @@ Apple publishes no headers for some classes that these drivers build on. Their n
 | `BroadcomBCM2712NVMe/AppleNVMeBuffer.hpp`, `AppleNVMeRequest.hpp` | IONVMeFamily's memory and commands: only what we use | the same binary |
 | `BroadcomBCM2712PCIe/IOPCIHostBridge.hpp` | IOPCIFamily's host bridge | the Kernel Debug Kit's binary; how the family works was read in Apple's published [IOPCIFamily](https://github.com/apple-oss-distributions/IOPCIFamily) (APSL) |
 | `BroadcomBCM2712Watchdog/IOWatchdog.hpp` | the class in watchdog.kext | the Kernel Debug Kit's binary; the names of three methods from AppleSMC.kext's |
+| `BroadcomBCM2712Display/IOMobileFramebuffer.hpp` | the framebuffer class of IOMobileGraphicsFamily, and what it does with ours | the Kernel Debug Kit's binary, by `Tools/Display/apple-classes.py` |
+| `BroadcomBCM2712Display/ApplePlaces.hpp`, `AppleSurface.hpp` | fields in the objects of that class and of IOSurface, and IOSurface's methods: only what we use | the binaries of both and of AppleParavirtGPUIOGPUFamily |
 | `NVMeStubs/NVMeStubs.c` | the names of five functions that IONVMeFamily links to | the Kernel Debug Kit's binary |
 | `BroadcomBCM2712HEVC/Surface.hpp` | IOSurface in the kernel: only what we call | the Kernel Debug Kit's binary |
 | `BroadcomBCM2712HEVC/Messages.h`, `Atoms.hpp`, `Video.hpp` | the messages between VideoToolbox and the host of a guest's video decoders, and the names of the two classes that it looks for | the programs of macOS 26.5, read and watched |
 
-`Tools/hfs-root.py` follows Apple's Technical Note TN1150. How the kernel treats caches, timers and calls was read in Apple's published [XNU](https://github.com/apple-oss-distributions/xnu) (APSL), and the mark that keeps a partition from being mounted was seen in the binary of `diskarbitrationd`. Nothing was copied.
+Both `apple-classes.py` need `../Shared`, which is not public. `Tools/hfs-root.py` follows Apple's Technical Note TN1150. How the kernel treats caches, timers and calls was read in Apple's published [XNU](https://github.com/apple-oss-distributions/xnu) (APSL), and the mark that keeps a partition from being mounted was seen in the binary of `diskarbitrationd`. Nothing was copied.
 
-The standard's reference decoder [HM](https://vcgit.hhi.fraunhofer.de/jvet/HM) and [FFmpeg](https://ffmpeg.org) were run as programs, to compare what the video decoder and its helper make of a film. No code of either is here.
+The standard's reference decoder [HM](https://vcgit.hhi.fraunhofer.de/jvet/HM) and [FFmpeg](https://ffmpeg.org) serve as programs, to check what the video decoder and its helper make of a film. FFmpeg with [x265](https://www.x265.org) also encoded the decoder's first picture, `HEVCHelper/FirstPicture.swift`, which is our own drawing, and HM says what has to come out of it. No code of any of them is here.
 
 ## EDK2
 
@@ -115,6 +124,10 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Recorded numbers
+
+`BroadcomBCM2712Display/RecordedPointer.hpp`, `RecordedStrength.hpp` and `BroadcomBCM2712Sound/RecordedSound.hpp` hold numbers that are in no public document that we know. They come from recordings of our own Raspberry Pi 5 while its ordinary Linux was at work: of its registers, and for three of the values for sound of its memory. No source of Linux's was read for them. They stand in files of their own, so that they can be taken out; each file says what the driver does without it.
 
 ## Trademarks
 

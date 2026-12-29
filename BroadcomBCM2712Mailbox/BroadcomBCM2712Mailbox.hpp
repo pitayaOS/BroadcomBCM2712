@@ -6,10 +6,11 @@
 //  SPDX-License-Identifier: Apache-2.0
 //
 //  Lets apps read the Raspberry Pi 5's state from its firmware: temperature, throttling, clocks, voltages, the power chip's readings, the board's revision. What
-//  they can ask is a fixed list (MailboxCalls.h); nothing on the board is changed, and nothing that identifies it is given.
+//  they can ask is a fixed list (MailboxCalls.h); nothing on the board is changed, and what could identify it is hidden. Only root gets the
+//  bootloader's settings as they are.
 //
 //  The questions go up to the platform expert, function "bcm2712-firmware", so that they take their turn with everybody else's. The driver
-//  sits on the device tree's node "firmware", which has been there for the platform expert all along.
+//  sits on the device tree's node "firmware", which the platform expert uses, too.
 //
 //  Optional in that node: supply-milliamps, what the power supply can give, if the loader knows it.
 //
@@ -34,6 +35,9 @@ public:
 
     /// For the user clients: from any thread that may sleep, many at once
     IOReturn read(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age);
+    IOReturn readWhole(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags);
+    /// For root alone: whether the calling program is that is looked at here, at each call
+    IOReturn readOpen(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags);
     uint32_t boardRevision() { return isInactive() ? 0 : _answers->boardRevision(); }
     uint32_t supplyMilliamps() const { return _supply; }
 
@@ -53,6 +57,8 @@ private:
         Mailbox::Outcome ask(uint32_t tag, uint32_t *words, uint32_t count);
         static uint64_t microseconds();
         static void sleep(uint64_t microseconds) { IOSleep(static_cast<unsigned int>((microseconds + 999) / 1000)); }
+        static bool callerIsRoot();
+        static void wipe(void *at, size_t size) { memset_s(at, size, 0, size); }    // memset() may be left out by the compiler where nobody reads the memory again
         static bool wait(Lock &lock, const void *event, uint64_t until);
         static void wake(Lock &lock, const void *event) { IOLockWakeup(lock.held, const_cast<void *>(event), false); }
     };
@@ -77,6 +83,8 @@ public:
 private:
     static IOReturn interface(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
     static IOReturn read(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
+    static IOReturn readWhole(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
+    static IOReturn readOpen(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
     static IOReturn board(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
 
     OSSharedPtr<BroadcomBCM2712Mailbox> _mailbox;               // our provider, held: a call may still wait for its turn when both are being ended

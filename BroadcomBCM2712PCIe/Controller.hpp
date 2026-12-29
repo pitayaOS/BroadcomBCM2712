@@ -15,7 +15,7 @@
 //    void wrote(uint32_t offset, uint32_t before, uint32_t wanted, uint32_t now)   for the log: every register that release() changes
 //
 //  Registers: EDK2's port to the Raspberry Pi 5 (BSD-2-Clause-Patent), Bcm2712Pcie.h and Bcm2712PciHostBridge.c. The order of setUp() is that of its
-//  PcieInitRc(). EDK2's copyright lines and licence are in CREDITS.md, "EDK2". Read on a Pi 5 under Linux the registers say what Linux's log says of the same windows; the unit tests have those values.
+//  PcieInitRc(). EDK2's copyright lines and licence are in CREDITS.md, "EDK2". The unit tests have the windows' registers of a Pi 5 under Linux, which say what Linux's log says of the same windows.
 //
 
 #ifndef Controller_hpp
@@ -35,7 +35,7 @@ constexpr uint32_t kLinkCapabilities = 0xb8, kLinkCapabilitiesSet = 0x04dc, kLin
 constexpr uint32_t kMdioAddress = 0x1100, kMdioWrite = 0x1104;
 constexpr uint32_t kMiscControl = 0x4008, kRetryTimeout = 0x405c, kControl1 = 0x40a0, kBusTimeout = 0x40a8, kAxiControl = 0x416c, kHardDebug = 0x4304;
 constexpr uint32_t kInterruptMaskSet = 0x4410, kInterruptMaskClear = 0x4414;
-// The first only shows what the link is capable of and takes nothing (seen on a Pi); its speed is the one in the second, bits 3:0
+// The first only shows what the link is capable of and takes nothing; its speed is the one in the second, bits 3:0
 constexpr uint32_t kLinkStatus = 0xbc;                                  ///< Upper half: speed in bits 3:0, width in 9:4
 constexpr uint32_t kLinkTrains = 1u << 27;                              ///< There: the two ends have not finished
 constexpr uint32_t kTrainingLimit = 1000;                               ///< Milliseconds
@@ -108,7 +108,7 @@ struct Watched {
     static constexpr uint32_t kErrors = 0xf900, kDeviceErrors = 0xe;    ///< In a PCI status: parity and aborts; in a PCI Express device status, all but the next
     static constexpr uint32_t kCorrectable = 1 << 0;                    ///< In a PCI Express device status: Link.hpp counts these errors
     static constexpr uint32_t kInterruptPending = 1 << 3;               ///< In a PCI status: comes and goes with the drive's work
-    static constexpr uint32_t kUnsteady = 0x6000f;                      ///< Of the controller's word: seen as 0 and as f, and 17 and 18 as 0 and 1, all else being the same and well
+    static constexpr uint32_t kUnsteady = 0x6000f;                      ///< Of the controller's word: these bits change without a fault, 3:0 between 0 and f, 17 and 18 between 0 and 1
 
     /// All ones, from a drive that does not answer, count too
     constexpr bool hasError() const { return ((port | below | drive) & kErrors) != 0 || (device & kDeviceErrors) != 0; }
@@ -171,7 +171,7 @@ public:
     SetUp setUp(const Window &window, const Memory &memory, uint32_t speed = 2)
     {
         // A device's access to an address in the window towards devices goes down to them, as through any bridge, and never into memory: so the
-        // window's addresses must lie outside the kernel's memory (on a Pi where they did not, writes failed and reads were lost)
+        // window's addresses must lie outside the kernel's memory (else writes fail and reads are lost)
         if (window.size == 0 || memory.isUnder(window)) {
             return SetUp::windowOverMemory;
         }
@@ -252,7 +252,7 @@ public:
     };
 
     /// setUp(), again and again, for a Pi must start: once with a speed above 2, if that is allowed, then up to `kTries` times with 2, whatever the
-    /// reason, as long as something has been written. A link sometimes does not come up and does the next time: it was seen under Linux, too,
+    /// reason, as long as something has been written. A link may not come up and do so the next time, not only with this driver,
     /// and the cause is not known. So before the last try the PHY is also switched off and on. Between two tries the drive rests in reset, and
     /// after a second one it gets its time to wake up again: who numbers the bus asks only twice. If it stays silent, that is no failure here.
     Start start(const Window &window, const Memory &memory, uint32_t speed)
@@ -476,7 +476,7 @@ private:
         return (now & 0xf) == speed;
     }
 
-    /// Not written if it is already so: then the start with 2 is the one that has always worked. With 2, one that stays at 3 is no reason to give
+    /// Not written if it is already so: then a start with 2 leaves the register alone. With 2, one that stays at 3 is no reason to give
     /// the drive up: the link aims at 2.
     bool allowSpeed(uint32_t speed)
     {

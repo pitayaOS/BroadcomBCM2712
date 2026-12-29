@@ -5,7 +5,7 @@
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
 //
-//  Runs Mailbox.hpp against a firmware that answers with the bytes that vcgencmd printed on a Raspberry Pi 5 under Linux. The
+//  Runs Mailbox.hpp against a firmware that answers with the bytes that vcgencmd prints on a Raspberry Pi 5 under Linux. The
 //  clock is the test's own.
 //
 
@@ -38,6 +38,11 @@ const char *const kTable[] = {
 const char *const kVersion = "2026/05/11 12:20:02 \nCopyright (c) 2012 Broadcom\nversion 66f33f7e (release) (embedded)";
 const char *const kNotKnown = "error=1 error_msg=\"Command not registered\"";
 
+/// The settings of an invented Pi, with a line of each kind, and what the driver makes of them. No newline at the end: the driver takes those away
+const std::string kSettings = "[all]\nBOOT_UART=1\n# of an invented Pi\nBOOT_ORDER=0xf461\nMAC_ADDRESS=02:00:5e:12:34:56\nPARTITION=192.0.2.77\n[0x10000000deadbeef]\nPOWER_OFF_ON_HALT=0";
+const std::string kSettingsFiltered = "[all]\nBOOT_UART=1\n#hidden\nBOOT_ORDER=0xf461\nMAC_ADDRESS=hidden\nPARTITION=hidden\n[hidden]\nPOWER_OFF_ON_HALT=0";
+const std::string kBootloader = "2026/12/02 07:14:07\nversion 8f7662130123456789abcdef0123456789abcdef (release)\ntimestamp 1796195647\nupdate-time 0\ncapabilities 0x0000007f";
+
 struct Firmware {
     struct Lock {
         std::mutex mutex;
@@ -60,7 +65,21 @@ struct Firmware {
     std::map<std::string, int32_t> codes;                       ///< Its own result code, 0 otherwise
     std::map<std::string, Outcome> fails;
     std::set<std::string> unknownChannels;
+    bool ends = false;                                          ///< An answer that is too long has a zero at its end, too, in the place of its 228th character
+    std::atomic<bool> varies { false };                         ///< The settings are others each time
     std::vector<std::string> wrong;                             ///< What a firmware must never see
+    static thread_local bool isRoot;                            ///< Whether the program whose thread this is has the rights of root, now
+    std::mutex wiping;                                          ///< For what follows
+    std::map<void *, size_t> notWiped;                          ///< Where a text of the firmware's still is, and how many bytes
+
+    bool callerIsRoot() const { return isRoot; }
+    void wipe(void *at, size_t size)
+    {
+        const std::lock_guard<std::mutex> held(wiping);
+        memset(at, 0, size);
+        if (const auto found = notWiped.find(at); found != notWiped.end() && size >= found->second) { notWiped.erase(found); }
+    }
+    bool allWiped() { const std::lock_guard<std::mutex> held(wiping); return notWiped.empty(); }
 
     uint64_t microseconds() const { return now * 1000; }
 
@@ -141,6 +160,10 @@ struct Firmware {
 
     std::string answerTo(const std::string &question, int32_t &code)
     {
+        if (varies && question == "bootloader_config") {
+            const int which = questions % 3;
+            return which == 0 ? "BOOT_UART=1" : which == 1 ? kSettings : std::string(300, 'x');
+        }
         if (const auto found = answers.find(question); found != answers.end()) {
             return found->second;
         }
@@ -151,6 +174,9 @@ struct Firmware {
         if (question.starts_with("measure_volts ")) { return "volt=0.8658V"; }
         if (question == "version") { return kVersion; }
         if (question == "get_config usb_max_current_enable") { return "usb_max_current_enable=1"; }
+        if (question == "bootloader_config") { return kSettings + "\n"; }
+        if (question == "bootloader_version") { return kBootloader + "\n"; }
+        if (question.starts_with("get_config ")) { return question.substr(11) + "=" + std::to_string(question.size()); }
         if (question.starts_with("pmic_read_adc ")) {
             const std::string name = question.substr(14);
             std::string all;
@@ -161,7 +187,7 @@ struct Firmware {
                 }
                 all += l + "\n";
             }
-            return all;                                         // as recorded for a channel that does not exist
+            return all;                                         // as the firmware does for a channel that does not exist
         }
         code = -1;
         return kNotKnown;
@@ -207,12 +233,17 @@ struct Firmware {
         if (strnlen(text, 228) == 228) { wrong.push_back("a question without an end"); return Outcome::unsupported; }
         const std::string question = text;
         asked.push_back(question);
+        {
+            const std::lock_guard<std::mutex> held(wiping);
+            if (!notWiped.emplace(words, 4 * count).second) { wrong.push_back("memory with the answer before still in it"); }
+        }
         if (const auto found = hiccups.find(question); found != hiccups.end()) {
             passes(found->second);
             busy += found->second;
             hiccups.erase(found);
         }
         if (const auto found = fails.find(question); found != fails.end()) {
+            memset(words + 1, 'x', 100);                        // something may be there all the same: it is no answer
             return found->second;
         }
         int32_t code = 0;
@@ -221,32 +252,50 @@ struct Firmware {
         words[0] = static_cast<uint32_t>(code);
         memset(words + 1, 0xee, 228);                           // what is after the answer's end is anything
         memcpy(words + 1, answer.data(), std::min<size_t>(answer.size(), 228));
-        if (answer.size() < 228) { reinterpret_cast<char *>(words + 1)[answer.size()] = 0; }
+        if (answer.size() < 228 || ends) { reinterpret_cast<char *>(words + 1)[std::min<size_t>(answer.size(), 227)] = 0; }
         return Outcome::good;
     }
 };
+
+thread_local bool Firmware::isRoot = false;
 
 struct Answer {
     Outcome outcome;
     std::string text;
     int32_t code = 77;
     uint64_t age = 77;
+    uint32_t flags = 77;
 };
 
 struct Machine {
     std::unique_ptr<Mailbox::Answers<Firmware>> answers = std::make_unique<Mailbox::Answers<Firmware>>();
     Firmware &firmware = answers->firmware;
 
-    Answer read(uint64_t request, size_t room = 2048)
+    enum class Way { read, whole, open };
+
+    Answer read(uint64_t request, size_t room = 2048) { return get(request, room, Way::read); }
+    Answer whole(uint64_t request, size_t room = 2048) { return get(request, room, Way::whole); }
+    Answer open(uint64_t request, size_t room = 2048) { return get(request, room, Way::open); }
+    /// By a program of root's, which gives its rights up after it
+    Answer asRoot(uint64_t request, size_t room = 2048, Way way = Way::open)
+    {
+        Firmware::isRoot = true;
+        const Answer a = get(request, room, way);
+        Firmware::isRoot = false;
+        return a;
+    }
+    ~Machine() { XCTAssertTrue(firmware.allWiped()); }
+    Answer get(uint64_t request, size_t room, Way way)
     {
         std::vector<char> buffer(room + 16, 0x55);
         uint32_t length = 7777;
         Answer a;
-        a.outcome = answers->read(request, buffer.data(), room, length, a.code, a.age);
+        a.outcome = way == Way::open ? answers->readOpen(request, buffer.data(), room, length, a.code, a.age, a.flags) : way == Way::whole ? answers->readWhole(request, buffer.data(), room, length, a.code, a.age, a.flags)
+            : answers->read(request, buffer.data(), room, length, a.code, a.age);
         const size_t used = a.outcome == Outcome::good ? length : 0;
         XCTAssertLessThanOrEqual(used, room);
         if (a.outcome != Outcome::good) {
-            XCTAssertTrue(length == 7777 && a.code == 77 && a.age == 77);       // an error leaves no trace
+            XCTAssertTrue(length == 7777 && a.code == 77 && a.age == 77 && a.flags == 77);       // an error leaves no trace
         }
         for (size_t i = used; i < buffer.size(); i++) {
             XCTAssertEqual(buffer[i], 0x55);
@@ -314,6 +363,8 @@ std::string table(const std::set<std::string> &without = {})
         { 12, "measure_clock hdmi", "frequency(0)=910007424" }, { 13, "measure_clock dpi", "frequency(0)=910007424" }, { 14, "measure_volts core", "volt=0.8658V" },
         { 15, "measure_volts sdram_c", "volt=0.8658V" }, { 16, "measure_volts sdram_i", "volt=0.8658V" }, { 17, "measure_volts sdram_p", "volt=0.8658V" },
         { 19, "version", kVersion }, { 20, "get_config usb_max_current_enable", "usb_max_current_enable=1" },
+        { 21, "bootloader_config", kSettingsFiltered }, { 22, "bootloader_version", kBootloader }, { 23, "get_config arm_freq", "arm_freq=19" }, { 24, "get_config v3d_freq", "v3d_freq=19" },
+        { 25, "get_config over_voltage_delta", "over_voltage_delta=29" }, { 26, "get_config temp_limit", "temp_limit=21" }, { 27, "get_config force_turbo", "force_turbo=22" },
     };
     for (const auto &one : all) {
         Machine m;
@@ -322,11 +373,19 @@ std::string table(const std::set<std::string> &without = {})
         XCTAssertTrue(a.text == one.answer, @"%llu: %s", one.request, a.text.c_str());
         XCTAssertEqual(a.code, 0);
         XCTAssertTrue(m.firmware.asked == std::vector<std::string> { one.question });
+        const Answer whole = m.whole(one.request);
+        XCTAssertTrue(whole.outcome == Outcome::good && whole.text == one.answer && whole.code == 0);
+        XCTAssertEqual(whole.flags, one.request == 21 ? 2u : 0u);
+        XCTAssertEqual(m.firmware.questions.load(), 1);         // both ways give the same kept answer
         XCTAssertTrue(m.firmware.wrong.empty());
     }
+    XCTAssertEqual(static_cast<int>(kMailboxRequests), 28);
+    XCTAssertEqual(static_cast<int>(kMailboxReadWhole), 3);
+    XCTAssertTrue(kMailboxPerhapsCut == 1 && kMailboxSomethingHidden == 2);
     Machine m;
-    for (uint64_t none : { 21ull, 22ull, 1ull << 32, ~0ull }) {
+    for (uint64_t none : { 28ull, 29ull, 1ull << 32, (1ull << 32) + 21, ~0ull }) {
         XCTAssertEqual(m.read(none).outcome, Outcome::badArgument);
+        XCTAssertEqual(m.whole(none).outcome, Outcome::badArgument);
     }
     XCTAssertEqual(m.firmware.questions.load(), 0);
 }
@@ -372,7 +431,7 @@ std::string table(const std::set<std::string> &without = {})
 /// However many ask, the firmware hears each question once in its time.
 - (void)testAnswersAreKept
 {
-    for (uint64_t request = 0; request < 21; request++) {
+    for (uint64_t request = 0; request < kMailboxRequests; request++) {
         const uint64_t fresh = request == 18 ? 1000 : 500;
         const int each = request == 18 ? 26 : 1;
         const uint64_t own = request == 18 ? 25 : 0;            // the table's rests, a millisecond each, after its oldest line
@@ -422,7 +481,7 @@ std::string table(const std::set<std::string> &without = {})
     XCTAssertTrue(m.read(19).text == kVersion);
     const Answer empty = m.read(1);
     XCTAssertTrue(empty.outcome == Outcome::good && empty.text.empty());
-    XCTAssertEqual(m.read(14).text.size(), 227u);
+    XCTAssertEqual(m.read(14).outcome, Outcome::unsupported);
     XCTAssertEqual(m.read(15).outcome, Outcome::unsupported);
     XCTAssertEqual(m.read(16).outcome, Outcome::unsupported);
 
@@ -473,7 +532,7 @@ std::string table(const std::set<std::string> &without = {})
     XCTAssertEqual(m.read(0).outcome, Outcome::timeout);
     const int before = m.firmware.questions.load();
     m.firmware.takes = 0;
-    for (uint64_t request = 0; request < 21; request++) {
+    for (uint64_t request = 0; request < kMailboxRequests; request++) {
         XCTAssertEqual(m.read(request).outcome, Outcome::timeout, @"%llu", request);     // also 1, whose answer has grown old: never an old one
     }
     XCTAssertEqual(m.answers->boardRevision(), 0u);
@@ -484,7 +543,7 @@ std::string table(const std::set<std::string> &without = {})
     m.wait(1);                                                  // the last 150 ms are waited for; and nothing is left of the refusal a moment ago
     XCTAssertEqual(m.read(2).outcome, Outcome::good);
     XCTAssertEqual(m.firmware.slept.load(), 1 + 150u);          // and the 1 after the very first
-    for (uint64_t request = 0; request < 21; request++) {
+    for (uint64_t request = 0; request < kMailboxRequests; request++) {
         XCTAssertEqual(m.read(request).outcome, Outcome::good);
     }
     XCTAssertEqual(m.answers->boardRevision(), 0xd04171u);
@@ -498,12 +557,13 @@ std::string table(const std::set<std::string> &without = {})
 - (void)testAllAtOnceWithASilentFirmware
 {
     Machine m;
-    for (uint64_t request = 0; request < 21; request++) {
+    for (uint64_t request = 0; request < kMailboxRequests; request++) {
         m.read(request);                                        // the questions are known to work
     }
     m.wait(1000);
     const int before = m.firmware.questions;
-    for (const char *question : { "measure_temp", "get_throttled", "version", "get_config usb_max_current_enable", "pmic_read_adc 3V7_WL_SW_A" }) {
+    for (const char *question : { "measure_temp", "get_throttled", "version", "get_config usb_max_current_enable", "pmic_read_adc 3V7_WL_SW_A", "bootloader_config", "bootloader_version", "get_config arm_freq",
+             "get_config v3d_freq", "get_config over_voltage_delta", "get_config temp_limit", "get_config force_turbo" }) {
         m.firmware.fails[question] = Outcome::timeout;
     }
     for (const char *what : { "clock arm", "clock core", "clock h264", "clock isp", "clock v3d", "clock uart", "clock pwm", "clock emmc", "clock pixel", "clock vec", "clock hdmi", "clock dpi",
@@ -513,7 +573,7 @@ std::string table(const std::set<std::string> &without = {})
     m.firmware.takes = 500;
     std::atomic<int> others { 0 };
     Crew crew { m.firmware };
-    for (uint64_t request = 0; request < 21; request++) {
+    for (uint64_t request = 0; request < kMailboxRequests; request++) {
         crew.add([&, request] {
             char buffer[2048];
             uint32_t length = 0;
@@ -538,10 +598,10 @@ std::string table(const std::set<std::string> &without = {})
         int good = 0, late = 0, tables = 0;
         for (int i = 0; m.firmware.now < start + 60'000; i++) {
             const uint64_t before = m.firmware.now;
-            const Outcome outcome = m.read(static_cast<uint64_t>(i) % 21).outcome;
+            const Outcome outcome = m.read(static_cast<uint64_t>(i) % kMailboxRequests).outcome;
             good += outcome == Outcome::good;
             late += outcome == Outcome::timeout;
-            tables += outcome == Outcome::timeout && i % 21 == 18;
+            tables += outcome == Outcome::timeout && i % kMailboxRequests == 18;
             XCTAssertLessThan(m.firmware.now - before, 5500u, @"%llu ms", takes);     // nobody is held for longer than the header says
             m.wait(1);
         }
@@ -553,10 +613,10 @@ std::string table(const std::set<std::string> &without = {})
         XCTAssertTrue(m.firmware.wrong.empty());
     }
     Machine quick;                                              // one that answers at once is hardly waited for
-    for (uint64_t request = 0; request < 21; request++) {
+    for (uint64_t request = 0; request < kMailboxRequests; request++) {
         quick.read(request);
     }
-    XCTAssertEqual(quick.firmware.slept.load(), 45u);           // but for a millisecond each, in which others get to the platform expert
+    XCTAssertEqual(quick.firmware.slept.load(), kMailboxRequests - 1 + 25u);           // but for a millisecond each, in which others get to the platform expert
     Machine just, over;                                         // the last question may be put 5000 ms after the call, not later
     just.firmware.takes = 50;
     XCTAssertTrue(just.read(18).text == table());
@@ -619,7 +679,7 @@ std::string table(const std::set<std::string> &without = {})
         std::atomic<int> good { 0 }, other { 0 };
         std::atomic<uint64_t> longest { 0 };
         Crew crew { m.firmware };
-        for (uint64_t t = 0; t < 21; t++) {
+        for (uint64_t t = 0; t < kMailboxRequests; t++) {
             crew.add([&, t] {
                 std::vector<char> buffer(2048);
                 uint32_t length = 0;
@@ -905,10 +965,10 @@ std::string table(const std::set<std::string> &without = {})
         Machine m;
         m.firmware.takes = takes;
         const uint64_t start = m.firmware.now;
-        std::atomic<int> good[21] = {}, late[21] = {};
+        std::atomic<int> good[kMailboxRequests] = {}, late[kMailboxRequests] = {};
         std::atomic<uint64_t> longest { 0 };
         Crew crew { m.firmware };
-        for (uint64_t request = 0; request < 21; request++) {
+        for (uint64_t request = 0; request < kMailboxRequests; request++) {
             crew.add([&, request] {
                 std::vector<char> buffer(2048);
                 while (m.firmware.now < start + 60'000) {
@@ -925,7 +985,7 @@ std::string table(const std::set<std::string> &without = {})
             });
         }
         crew.join();
-        for (int request = 0; request < 21; request++) {
+        for (int request = 0; request < kMailboxRequests; request++) {
             if (takes <= 15) {                                  // the table: 20 others before it, one between each two of its 26, and a rest after each
                 XCTAssertEqual(late[request].load(), 0, @"%d at %llu ms", request, takes);
                 XCTAssertGreaterThan(good[request].load(), 5, @"%d at %llu ms", request, takes);
@@ -972,7 +1032,7 @@ std::string table(const std::set<std::string> &without = {})
         crew.add([&, t] {
             std::vector<char> buffer(2048);
             for (unsigned i = t; m.firmware.now < start + 10'000; i += 7) {
-                const uint64_t request = i % 21;
+                const uint64_t request = i % kMailboxRequests;
                 uint32_t length = 0;
                 int32_t code = 0;
                 uint64_t age = 0;
@@ -989,8 +1049,373 @@ std::string table(const std::set<std::string> &without = {})
     XCTAssertEqual(wrong.load(), 0);
     XCTAssertGreaterThan(reads.load(), 1000);
     XCTAssertEqual(m.firmware.most.load(), 1);
-    XCTAssertLessThanOrEqual(m.firmware.questions.load(), static_cast<int>(20 * (passed / 500 + 1) + 26 * (passed / 1000 + 1)));
+    XCTAssertLessThanOrEqual(m.firmware.questions.load(), static_cast<int>((kMailboxRequests - 1) * (passed / 500 + 1) + 26 * (passed / 1000 + 1)));
     XCTAssertTrue(m.firmware.wrong.empty());
+}
+
+/// All the room is 227 characters: an answer that takes it is perhaps cut, whatever its last ones are. kMailboxRead refuses it, and with the flag its last line is only there if it has its end
+- (void)testAnAnswerThatIsPerhapsCut
+{
+    const auto settings = [](size_t size) {                     // so many characters of whole and harmless lines, without a newline at the end
+        const size_t more = size % 12, some = more / 2;
+        std::string text = "BOOT_UART=1" + std::string(some, '0') + "\nBOOT_ORDER=1" + std::string(more - some, '0');
+        while (text.size() < size) { text += "\nPARTITION=1"; }
+        XCTAssertEqual(text.size(), size);
+        return text;
+    };
+    for (const int kind : { 0, 1, 2, 3 }) {
+        const uint64_t request = kind < 2 ? 14 : 21;
+        const std::string question = request == 21 ? "bootloader_config" : "measure_volts core";
+        const auto check = [&](const std::string &answer, const std::string &text, bool cut, int line) {
+            Machine m;
+            m.firmware.ends = kind % 2 == 1;
+            m.firmware.answers[question] = answer;
+            const Answer whole = m.whole(request), read = m.read(request);
+            XCTAssertTrue(whole.outcome == Outcome::good && whole.code == 0, @"line %d", line);
+            XCTAssertTrue(whole.text == text, @"line %d: %s", line, whole.text.c_str());
+            XCTAssertEqual(whole.flags & 1, cut ? 1u : 0u, @"line %d", line);
+            XCTAssertEqual((whole.flags & 2) != 0, whole.text.find("hidden") != std::string::npos, @"line %d", line);
+            XCTAssertEqual(read.outcome, cut ? Outcome::unsupported : Outcome::good, @"line %d", line);
+            XCTAssertTrue(cut || read.text == text, @"line %d", line);
+            XCTAssertEqual(m.firmware.questions.load(), 1);
+        };
+        // whole, up to the last character that says so
+        check(settings(225), settings(225), false, __LINE__);
+        check(settings(225) + "\n", settings(225), false, __LINE__);
+        check(settings(226), settings(226), false, __LINE__);
+        // exactly at the end of a line: its newline is the last character that there is room for
+        check(settings(226) + "\n", settings(226), true, __LINE__);
+        check(settings(226) + "\nBOOT_ORDER=0xf1", settings(226), true, __LINE__);
+        // the newline has no room any more, or the last line's last characters: nobody can tell, so the line goes
+        for (const size_t size : { 227u, 228u, 229u, 239u, 500u }) {
+            const std::string there = settings(size).substr(0, 227);
+            check(settings(size), there.substr(0, there.rfind('\n')), true, __LINE__);
+            check(settings(size) + "\n", there.substr(0, there.rfind('\n')), true, __LINE__);
+        }
+        for (const size_t size : { 226u, 227u, 228u, 229u, 500u }) {
+            // in a run of newlines, and with half a line after it
+            check(settings(100) + std::string(size - 100, '\n'), settings(100), size > 226, __LINE__);
+            check(std::string(size, '\n'), "", size > 226, __LINE__);
+            check(settings(100) + std::string(120, '\n') + std::string(size - 220, 'B'), size > 226 ? settings(100) : settings(100) + [&] {
+                std::string rest;
+                for (int i = 0; i < 119; i++) { rest += "\n"; }
+                return rest + (request == 21 ? "\nhidden" : "\nBBBBBB");
+            }(), size > 226, __LINE__);
+            // one line, whose end is not there: nothing of it is told
+            check("PARTITION=" + std::string(size - 10, '1'), size > 226 ? "" : request == 21 ? "PARTITION=hidden" : "PARTITION=" + std::string(216, '1'), size > 226, __LINE__);
+        }
+    }
+}
+
+/// A line of a hidden kind that is the last one and cut: it is not there, so nothing is hidden, but the text is cut. And nothing private comes out wherever the cut is
+- (void)testPrivateLinesAtTheCut
+{
+    for (const std::string line : { "MAC_ADDRESS=02:00:5e:12:34:56", "TFTP_IP=192.0.2.77", "[0x10000000deadbeef]", "# 10000000deadbeef", "BOOT_ORDER=0x10000000deadbeef", "BOOT_ORDER=02005e123456", "PARTITION=1152921508340846319" }) {
+        for (size_t kept = 0; kept <= line.size() + 1; kept++) {   // so many of its characters are there
+            Machine m;
+            std::string text = "[all]\nBOOT_UART=1\n";
+            while (text.size() + 12 <= 227 - kept) { text += "PARTITION=1\n"; }
+            if (const size_t left = 227 - kept - text.size(); left != 0) {   // no number of more than ten digits
+                text.insert(text.size() - 1, left / 2, '1');
+                text.insert(text.find("\nPART"), left - left / 2, '1');
+            }
+            m.firmware.answers["bootloader_config"] = text + line + "\nBOOT_UART=0\n";
+            const Answer a = m.whole(21);
+            XCTAssertEqual(a.outcome, Outcome::good);
+            XCTAssertEqual(a.flags & 1, 1u);
+            const bool lineIsThere = kept == line.size() + 1;       // with its newline
+            XCTAssertEqual(a.flags & 2, lineIsThere ? 2u : 0u, @"%s, %zu", line.c_str(), kept);
+            for (const char *part : { "02:00", "5e1", "192.", "0x1", "1000", "dead", "02005", "115" }) {
+                XCTAssertTrue(a.text.find(part) == std::string::npos, @"%s, %zu: %s", line.c_str(), kept, a.text.c_str());
+            }
+            XCTAssertEqual(a.text.find(lineIsThere ? "hidden" : "BOOT_UART=1") != std::string::npos, true);
+            XCTAssertEqual(m.read(21).outcome, Outcome::unsupported);
+        }
+    }
+}
+
+/// Settings that are empty, that end early, that come with an error; and what is hidden stays hidden however it is asked for
+- (void)testTheBootloadersAnswers
+{
+    Machine m;
+    m.firmware.answers = { { "bootloader_config", "" }, { "bootloader_version", "\n\n" } };
+    for (const uint64_t request : { 21u, 22u }) {
+        const Answer a = m.whole(request);
+        XCTAssertTrue(a.outcome == Outcome::good && a.text.empty() && a.flags == 0 && a.code == 0);
+        XCTAssertTrue(m.read(request).outcome == Outcome::good);
+    }
+    m.wait(500);
+    m.firmware.answers = { { "bootloader_config", std::string("BOOT_UART=1\n\0MAC_ADDRESS=02:00:5e:12:34:56\n", 43) }, { "bootloader_version", std::string("\0serial 10000000deadbeef", 25) } };
+    XCTAssertTrue(m.whole(21).text == "BOOT_UART=1" && m.whole(21).flags == 0);         // what is after a zero is anything, and stays here
+    XCTAssertTrue(m.whole(22).text.empty() && m.whole(22).flags == 0);
+
+    Machine refused;                                            // a firmware that does not know them
+    refused.firmware.answers = { { "bootloader_config", kNotKnown }, { "bootloader_version", kNotKnown }, { "get_config arm_freq", kNotKnown } };
+    refused.firmware.codes = { { "bootloader_config", -1 }, { "bootloader_version", -1 }, { "get_config arm_freq", -1 } };
+    for (const uint64_t request : { 21u, 22u, 23u }) {
+        const Answer a = refused.whole(request);
+        XCTAssertTrue(a.outcome == Outcome::good && a.code == -1 && a.text == (request == 23 ? kNotKnown : "hidden") && a.flags == (request == 23 ? 0u : 2u));
+    }
+
+    Machine room;                                               // the room that counts is the filtered text's
+    XCTAssertEqual(room.whole(21, kSettingsFiltered.size() - 1).outcome, Outcome::noSpace);
+    XCTAssertTrue(room.whole(21, kSettingsFiltered.size()).text == kSettingsFiltered);
+    room.wait(500);
+    room.firmware.answers["bootloader_version"] = std::string(225, '\n') + "x";          // no text becomes longer
+    const Answer longest = room.whole(22);
+    XCTAssertTrue(longest.outcome == Outcome::good && longest.text.size() == 225 * 7 + 6 && longest.flags == 2 && longest.text.size() <= kMailboxTextLimit);
+    room.firmware.answers["bootloader_config"] = std::string(225, '\n') + "[";           // empty lines stay what they are
+    const Answer bracket = room.whole(21);
+    XCTAssertTrue(bracket.outcome == Outcome::good && bracket.text == std::string(225, '\n') + "[hidden]" && bracket.flags == 2);
+    room.wait(500);
+    room.firmware.answers["bootloader_config"] = "[all]\n\nBOOT_UART=1\n\n";               // and are no sign that something is hidden
+    XCTAssertTrue(room.whole(21).text == "[all]\n\nBOOT_UART=1" && room.whole(21).flags == 0);
+
+    Machine changes;                                            // the flags are the answer's own, and not those of the one before
+    changes.firmware.answers["bootloader_config"] = std::string(300, 'x');
+    XCTAssertEqual(changes.whole(21).flags, 1u);
+    changes.wait(500);
+    changes.firmware.answers["bootloader_config"] = "BOOT_UART=1";
+    XCTAssertEqual(changes.whole(21).flags, 0u);
+    XCTAssertTrue(changes.read(21).text == "BOOT_UART=1");
+    changes.wait(500);
+    changes.firmware.fails["bootloader_config"] = Outcome::timeout;
+    XCTAssertEqual(changes.whole(21).outcome, Outcome::timeout);
+
+    Machine others;                                             // only these two are filtered: an app has the others' words as they are
+    others.firmware.answers["version"] = kSettings;
+    XCTAssertTrue(others.whole(19).text == kSettings && others.whole(19).flags == 0);
+    Machine table;                                              // a channel's line that is perhaps cut is not taken, and the table's flags are 0
+    table.firmware.answers["pmic_read_adc HDMI_A"] = "      HDMI_A current(22)=0.1A\n" + std::string(300, 'x');
+    XCTAssertTrue(table.whole(18).text == ::table({ "HDMI_A" }) && table.whole(18).flags == 0);
+}
+
+/// Two threads for the same cut settings, one for each way: one question, and each gets what is promised for its way
+- (void)testBothWaysAtOnce
+{
+    for (const bool wholeFirst : { false, true }) {
+        Machine m;
+        m.firmware.takes = 10;
+        m.firmware.answers["bootloader_config"] = kSettings + "\n" + std::string(300, 'x');
+        Answer whole, read;
+        Crew crew { m.firmware };
+        crew.add([&] { m.firmware.passes(wholeFirst ? 0 : 5); whole = m.whole(21); });
+        crew.add([&] { m.firmware.passes(wholeFirst ? 5 : 0); read = m.read(21); });
+        crew.join();
+        XCTAssertEqual(m.firmware.questions.load(), 1);
+        XCTAssertTrue(whole.outcome == Outcome::good && whole.text == kSettingsFiltered && whole.flags == 3);
+        XCTAssertEqual(read.outcome, Outcome::unsupported);
+    }
+    // for a while, with settings that change: a text and its flags are always of the same answer
+    Machine m;
+    std::atomic<int> wrong { 0 }, seen[3] = {};
+    Crew crew { m.firmware };
+    for (int t = 0; t < 2; t++) {
+        crew.add([&] {
+            for (int i = 0; i < 600; i++) {
+                char buffer[2048];
+                uint32_t length = 0, flags = 77;
+                int32_t code = 0;
+                uint64_t age = 0;
+                const Outcome outcome = m.answers->readWhole(21, buffer, sizeof(buffer), length, code, age, flags);
+                const std::string text(buffer, length);
+                const int which = text == "BOOT_UART=1" ? 0 : text == kSettingsFiltered ? 1 : text.empty() ? 2 : 3;
+                wrong += outcome != Outcome::good || which == 3 || flags != (which == 0 ? 0u : which == 1 ? 2u : 1u);
+                if (which < 3) { seen[which]++; }
+                m.firmware.passes(97);
+            }
+        });
+    }
+    m.firmware.varies = true;
+    crew.join();
+    XCTAssertEqual(wrong.load(), 0);
+    XCTAssertTrue(seen[0] > 0 && seen[1] > 0 && seen[2] > 0);
+}
+
+/// The bootloader's two as the firmware gives them, for root: nothing hidden, nothing said to be hidden, and nothing of it for anybody else, before and after
+- (void)testTheOpenTextIsForRootAlone
+{
+    XCTAssertEqual(static_cast<int>(kMailboxReadOpen), 4);
+    Machine m;
+    m.firmware.takes = 7;
+    const auto everybody = [&] {                                // any program, and root itself by the other two calls
+        for (const auto way : { Machine::Way::read, Machine::Way::whole }) {
+            for (const Answer &a : { m.get(21, 2048, way), m.asRoot(21, 2048, way) }) {
+                XCTAssertTrue(a.outcome == Outcome::good && a.text == kSettingsFiltered && (way == Machine::Way::read || a.flags == 2));
+            }
+        }
+        const Answer refused = m.open(21);
+        XCTAssertTrue(refused.outcome == Outcome::notPrivileged && refused.text.empty());
+    };
+    XCTAssertEqual(m.open(21).outcome, Outcome::notPrivileged);
+    XCTAssertEqual(m.firmware.questions.load(), 0);             // refused before anything is asked
+    for (int round = 0; round < 3; round++) {                   // with an answer that is kept, and with one that is too old
+        const Answer a = m.asRoot(21);
+        XCTAssertTrue(a.outcome == Outcome::good && a.text == kSettings && a.code == 0 && a.flags == 0);
+        XCTAssertEqual(a.age, 7u);
+        everybody();
+        m.wait(round == 0 ? 100 : 500);
+        everybody();
+    }
+    const Answer version = m.asRoot(22);
+    XCTAssertTrue(version.outcome == Outcome::good && version.text == kBootloader && version.flags == 0);
+    XCTAssertTrue(m.firmware.wrong.empty() && m.firmware.allWiped());
+
+    Machine first;                                              // root's look by another call is what is kept: filtered, too
+    XCTAssertTrue(first.asRoot(21, 2048, Machine::Way::whole).text == kSettingsFiltered);
+    XCTAssertTrue(first.whole(21).text == kSettingsFiltered && first.read(21).text == kSettingsFiltered);
+    XCTAssertEqual(first.firmware.questions.load(), 1);
+}
+
+/// Who calls is looked at each time, first of all: rights that a program had a moment ago are none
+- (void)testRightsAreLookedAtWithEachCall
+{
+    Machine m;
+    for (int i = 0; i < 3; i++) {
+        XCTAssertEqual(m.asRoot(21).outcome, Outcome::good);
+        const int asked = m.firmware.questions;
+        for (uint64_t request = 0; request < kMailboxRequests + 3; request++) {
+            XCTAssertEqual(m.open(request).outcome, Outcome::notPrivileged, @"%llu", request);      // also what root may not ask either
+        }
+        XCTAssertEqual(m.open(21, 0).outcome, Outcome::notPrivileged);
+        XCTAssertEqual(m.open(~0ull).outcome, Outcome::notPrivileged);
+        XCTAssertEqual(m.firmware.questions.load(), asked);
+    }
+    m.firmware.fails["bootloader_config"] = Outcome::timeout;
+    XCTAssertEqual(m.asRoot(21).outcome, Outcome::timeout);
+    XCTAssertEqual(m.open(21).outcome, Outcome::notPrivileged); // also while nothing is asked: the refusal tells nothing of the firmware
+    XCTAssertEqual(m.asRoot(22).outcome, Outcome::timeout);
+}
+
+- (void)testTheOpenCallHasTwoRequests
+{
+    Machine m;
+    for (uint64_t request = 0; request < kMailboxRequests + 3; request++) {
+        XCTAssertEqual(m.asRoot(request).outcome, request == 21 || request == 22 ? Outcome::good : Outcome::badArgument, @"%llu", request);
+    }
+    for (const uint64_t none : { (1ull << 32) + 21, 1ull << 63, ~0ull }) {
+        XCTAssertEqual(m.asRoot(none).outcome, Outcome::badArgument);
+    }
+    XCTAssertTrue(m.firmware.asked == (std::vector<std::string> { "bootloader_config", "bootloader_version" }));
+}
+
+/// A buffer that is too small gets nothing, an error gives nothing, and the text is gone from the driver's memory each time
+- (void)testTheOpenTextLeavesNothingBehind
+{
+    Machine m;
+    for (const size_t room : { size_t(0), size_t(1), kSettingsFiltered.size(), kSettings.size() - 1 }) {
+        XCTAssertEqual(m.asRoot(21, room).outcome, Outcome::noSpace);      // get() looks at the buffer
+        XCTAssertTrue(m.firmware.allWiped());
+        XCTAssertTrue(m.whole(21).text == kSettingsFiltered);
+    }
+    XCTAssertTrue(m.asRoot(21, kSettings.size()).text == kSettings);
+    XCTAssertTrue(m.firmware.allWiped());
+    for (const Outcome fault : { Outcome::unsupported, Outcome::timeout }) {
+        Machine odd;
+        odd.firmware.fails = { { "bootloader_config", fault } };
+        XCTAssertEqual(odd.asRoot(21).outcome, fault);
+        XCTAssertTrue(odd.firmware.allWiped());
+        XCTAssertEqual(odd.whole(21).outcome, fault);
+        XCTAssertTrue(odd.firmware.allWiped());
+    }
+    Machine all;                                                // the other calls have the firmware's text in their hands, too
+    for (uint64_t request = 0; request < kMailboxRequests; request++) {
+        all.whole(request);
+        XCTAssertTrue(all.firmware.allWiped(), @"%llu", request);
+    }
+    Machine changes;                                            // it is new each time, and does not make the kept one new or old
+    XCTAssertTrue(changes.whole(21).text == kSettingsFiltered);
+    changes.firmware.answers["bootloader_config"] = "TFTP_IP=192.0.2.1";
+    XCTAssertTrue(changes.asRoot(21).text == "TFTP_IP=192.0.2.1");
+    XCTAssertTrue(changes.whole(21).text == kSettingsFiltered);
+    changes.wait(498);                                          // and one for the rest before root's question
+    XCTAssertTrue(changes.whole(21).text == kSettingsFiltered);
+    changes.wait(1);
+    XCTAssertTrue(changes.whole(21).text == "TFTP_IP=hidden");
+    changes.firmware.answers["bootloader_config"] = "TFTP_IP=192.0.2.2";
+    XCTAssertTrue(changes.asRoot(21).text == "TFTP_IP=192.0.2.2");
+    XCTAssertEqual(changes.firmware.questions.load(), 4);
+}
+
+/// The flag for "perhaps cut", the line that goes with it, and the firmware's code are as with the filtered text, which has a line for each of the open one's
+- (void)testTheOpenTextAtTheCut
+{
+    const std::string base = kSettings + "\n\n# more\n";
+    for (size_t size = base.size(); size <= 240; size++) {
+        for (const bool ends : { false, true }) {
+            Machine m;
+            m.firmware.ends = ends;
+            m.firmware.answers["bootloader_config"] = base + std::string(size - base.size(), 'S');
+            const Answer open = m.asRoot(21), whole = m.whole(21);
+            XCTAssertEqual(open.flags, size >= 227 ? 1u : 0u, @"%zu", size);
+            XCTAssertEqual(whole.flags, open.flags | 2, @"%zu", size);
+            XCTAssertTrue(open.text == (size >= 227 || size == base.size() ? base.substr(0, base.size() - 1) : base + std::string(size - base.size(), 'S')), @"%zu", size);
+            XCTAssertEqual(std::count(open.text.begin(), open.text.end(), '\n'), std::count(whole.text.begin(), whole.text.end(), '\n'));
+            XCTAssertEqual(m.asRoot(21, open.text.size()).outcome, Outcome::good);
+        }
+    }
+    Machine odd;
+    odd.firmware.answers = { { "bootloader_config", kNotKnown }, { "bootloader_version", "" } };
+    odd.firmware.codes = { { "bootloader_config", -1 } };
+    const Answer refused = odd.asRoot(21), empty = odd.asRoot(22);
+    XCTAssertTrue(refused.outcome == Outcome::good && refused.code == -1 && refused.text == kNotKnown && refused.flags == 0);
+    XCTAssertTrue(empty.outcome == Outcome::good && empty.code == 0 && empty.text.empty() && empty.flags == 0);
+}
+
+/// Root and others at once, for the same settings: each gets its own, whoever comes first. And root's questions stand in the line and keep the rests like any
+- (void)testRootAndOthersAtOnce
+{
+    for (const uint64_t rootComes : { 0u, 5u, 10u, 15u }) {
+        Machine m;
+        m.firmware.takes = 10;
+        Answer open, whole, refused;
+        Crew crew { m.firmware };
+        crew.add([&] { m.firmware.passes(rootComes); open = m.asRoot(21); });
+        crew.add([&] { m.firmware.passes(7); whole = m.whole(21); });
+        crew.add([&] { m.firmware.passes(8); refused = m.open(21); });
+        crew.join();
+        XCTAssertTrue(open.outcome == Outcome::good && open.text == kSettings && open.flags == 0);
+        XCTAssertTrue(whole.outcome == Outcome::good && whole.text == kSettingsFiltered && whole.flags == 2);
+        XCTAssertEqual(refused.outcome, Outcome::notPrivileged);
+        XCTAssertEqual(m.firmware.questions.load(), 2);
+    }
+    Machine m;
+    m.firmware.takes = 3;
+    std::atomic<int> wrong { 0 }, opened { 0 }, filtered { 0 };
+    const uint64_t start = m.firmware.now;
+    Crew crew { m.firmware };
+    for (unsigned t = 0; t < 8; t++) {
+        crew.add([&, t] {
+            Firmware::isRoot = t < 3;
+            for (unsigned i = t; m.firmware.now < start + 20'000; i++) {
+                const auto way = i % 3 == 0 ? Machine::Way::open : i % 3 == 1 ? Machine::Way::whole : Machine::Way::read;
+                const Answer a = m.get(21, 2048, way);
+                if (way == Machine::Way::open && t >= 3) {
+                    wrong += a.outcome != Outcome::notPrivileged;
+                } else {
+                    wrong += a.outcome != Outcome::good || a.text != (way == Machine::Way::open ? kSettings : kSettingsFiltered);
+                    (way == Machine::Way::open ? opened : filtered)++;
+                }
+                m.firmware.passes(1 + i % 5);
+            }
+        });
+    }
+    crew.join();
+    XCTAssertEqual(wrong.load(), 0);
+    XCTAssertTrue(opened > 500 && filtered > 500, @"%d and %d", opened.load(), filtered.load());
+    XCTAssertEqual(m.firmware.most.load(), 1);
+    XCTAssertLessThanOrEqual(m.firmware.busy.load() * 4, m.firmware.now - start + 12);
+    XCTAssertTrue(m.firmware.wrong.empty());
+    Machine late;                                               // no longer than any other call
+    late.firmware.hiccups["version"] = 4500;
+    Answer open;
+    uint64_t took = 0;
+    Crew two { late.firmware };
+    two.add([&] { late.read(19); });
+    two.add([&] { late.firmware.passes(1); const uint64_t came = late.firmware.now; open = late.asRoot(21); took = late.firmware.now - came; });
+    two.join();
+    XCTAssertEqual(open.outcome, Outcome::timeout);
+    XCTAssertLessThanOrEqual(took, 5000u);
 }
 
 @end

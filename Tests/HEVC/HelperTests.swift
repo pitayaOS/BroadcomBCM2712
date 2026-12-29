@@ -21,6 +21,11 @@ struct Channel: ~Copyable {
 
     init(_ talk: Talk) { self.talk = talk }
 
+    // For begin() of HEVCHelper/Note.swift, which no test calls: NoteTests.swift tries the decisions that it takes
+    func begun() -> (state: Int, earlier: Int)? { nil }
+    func begin(_ numbers: [Int32], _ frame: [UInt8], _ sum: UInt64) -> Bool? { false }
+    func leave(_ why: Int) {}
+
     mutating func next(after request: Request?, length: Int) -> Request? {
         if request != nil {
             talk.answers.append(Array(written[..<(length / 4)]))

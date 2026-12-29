@@ -60,12 +60,12 @@ bool BroadcomBCM2712Clocks::start(IOService *provider)
     if (!super::start(provider)) {
         return false;
     }
-    uint32_t wanted = 0, all = 0;
-    PE_parse_boot_argn("bcm2712-full-clocks", &wanted, sizeof(wanted));
+    uint32_t number = 0, all = 0;
+    const bool isGiven = PE_parse_boot_argn("bcm2712-full-clocks", &number, sizeof(number)), isWanted = Clocks::isWanted(isGiven, number);
     PE_parse_boot_argn("bcm2712-log", &all, sizeof(all));
     _keeper = IONew(Keeper, 1);
     if (_keeper != nullptr) {
-        new (_keeper) Keeper(wanted == 1);
+        new (_keeper) Keeper(isWanted);
         _keeper->firmware.provider = provider;
         _keeper->firmware.function.reset(OSSymbol::withCString("bcm2712-firmware"), OSNoRetain);
         _keeper->firmware.logsAll = all != 0;
@@ -80,7 +80,7 @@ bool BroadcomBCM2712Clocks::start(IOService *provider)
         stop(provider);
         return false;
     }
-    setProperty("Full Clocks Wanted", wanted == 1);
+    setProperty("Full Clocks Wanted", isWanted);
     show();
     registerService();
     _timer->setTimeoutMS(1);

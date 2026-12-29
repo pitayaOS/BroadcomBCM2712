@@ -3,28 +3,36 @@
 # SPDX-License-Identifier: Apache-2.0
 # collection.sh <kernel> <output> [--without <driver>]... [--kext <path>]... [bundle id...]: a kernel collection for the Raspberry Pi 5
 #   <kernel>    kernel.development.bcm2712 of the XNU for the Pi 5. The file itself is not changed
-#   --without   leave one of this project's drivers out: Clocks, GPIO, HEVC, IOMMU, Mailbox, NVMe, PCIe, UART or Watchdog. PCIe without NVMe is refused, and HEVC without IOMMU or Watchdog
+#   --without   leave one of this project's drivers out: Clocks, Display, GPIO, HEVC, IOMMU, Mailbox, NVMe, PCIe, Sound, UART or Watchdog. PCIe without NVMe is refused, and HEVC without IOMMU or Watchdog
+#   --macos     the kexts of Apple's that a whole macOS starts with: Tools/apple-kexts/<build>.txt, names only. There is a list for 25F71
 #   --kext      a kext of your own, or of another project, such as RP1's
 #   bundle id   further kexts of Apple's, out of the KDK. What they need comes along
-# Build the kexts first: Tools/build.sh. Needs Apple's Kernel Debug Kit for macOS 26.5 (25F71), at its usual place or in $KDK. No root, nothing is installed or loaded, and
+# Build the kexts first: Tools/build.sh. Needs Apple's Kernel Debug Kit of the macOS that is to start, 26.5 (25F71) or 26.7.5 (25G450), at its usual place or in $KDK. If both are there, 26.5's is taken. No root, nothing is installed or loaded, and
 # nothing is written but <output> and a folder beside it, which goes at the end. Documents/KernelCollection.md says what is done to two of Apple's kexts, and why.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; products="${PRODUCTS:-$here/../build/xcode/Build/Products/Release}"
-usage() { sed -n 4,8p "$0"; exit 2; }
+usage() { sed -n 4,9p "$0"; exit 2; }
 stop() { echo "collection.sh: $*" >&2; exit 1; }
 [ $# -ge 2 ] || usage
 kernel="$1"; out="$2"; shift 2; case "$out" in /*) ;; *) out="$PWD/$out";; esac
-kdk="${KDK:-/Library/Developer/KDKs/KDK_26.5_25F71.kdk}"; apple="$kdk/System/Library/Extensions"
+kits=/Library/Developer/KDKs; kdk="${KDK:-$kits/KDK_26.5_25F71.kdk}"; [ -n "${KDK:-}" ] || [ -d "$kdk" ] || [ ! -d "$kits/KDK_26.7.5_25G450.kdk" ] || kdk="$kits/KDK_26.7.5_25G450.kdk"
+apple="$kdk/System/Library/Extensions"
 [ -f "$kernel" ] || stop "no kernel at $kernel"
-[ "$(plutil -extract ProductBuildVersion raw "$kdk/System/Library/CoreServices/SystemVersion.plist" 2>/dev/null)" = 25F71 ] || stop "no Kernel Debug Kit for 25F71 at $kdk. It is at developer.apple.com, Downloads"
+build="$(plutil -extract ProductBuildVersion raw "$kdk/System/Library/CoreServices/SystemVersion.plist" 2>/dev/null)" || build=
+case "$build" in
+    25F71|25G450) ;;
+    "") stop "no Kernel Debug Kit at $kdk. Apple has it at developer.apple.com, Downloads: that of 26.5 (25F71) or of 26.7.5 (25G450), whichever macOS is to start";;
+    *) stop "the Kernel Debug Kit at $kdk is for $build, which is not supported yet: only 25F71 (26.5) and 25G450 (26.7.5) are";;
+esac
 case "$out" in "$kdk"*|/System/*|/Library/*) stop "not into $out";; esac
 [ ! -e "$out" ] && [ ! -L "$out" ] || stop "$out is there already: nothing is replaced. Give another name, and keep the collection that worked last"
 
-ours=(Clocks GPIO HEVC IOMMU Mailbox NVMe PCIe UART Watchdog); kexts=(); ids=(com.apple.kec.corecrypto)
+ours=(Clocks Display GPIO HEVC IOMMU Mailbox NVMe PCIe Sound UART Watchdog); kexts=(); ids=(com.apple.kec.corecrypto)
 while [ $# -gt 0 ]; do
     case "$1" in
         --without) [ $# -ge 2 ] || usage; left=(); for d in "${ours[@]}"; do [ "$d" = "$2" ] || left+=("$d"); done
                    [ ${#left[@]} -lt ${#ours[@]} ] || stop "no driver $2 here"; ours=(${left[@]+"${left[@]}"}); shift 2;;
+        --macos) [ -f "$here/apple-kexts/$build.txt" ] || stop "there is no list of Apple's kexts for $build yet"; while read -r id; do ids+=("$id"); done < "$here/apple-kexts/$build.txt"; shift;;
         --kext) [ $# -ge 2 ] || usage; kexts+=("${2%/}"); shift 2;;
         -*) usage;;
         *) ids+=("$1"); shift;;
@@ -63,7 +71,7 @@ with open(f"{pci}/MacOS/IOPCIFamily", "rb") as f:
 # A section's header: 16 bytes for its name, 16 for its segment's. The new name is as long as the old one
 old, new = (name.ljust(16, b"\0") + b"__LINKINFO".ljust(16, b"\0") for name in (b"__symbolsets", b"__notheeded"))
 if old not in binary:
-    sys.exit("IOPCIFamily is not as expected: is this the KDK for 26.5?")
+    sys.exit("IOPCIFamily is not as expected: is this one of the two KDKs?")
 with open(f"{pci}/MacOS/IOPCIFamily", "wb") as f:
     f.write(binary.replace(old, new))
 print("IOPCIFamily, a copy: its section __symbolsets is called __notheeded")
@@ -105,12 +113,15 @@ if [ -n "$(ls "$work/kexts")" ]; then
     roots+=(-r "$work/mnt")
 fi
 want=(); for i in "${ids[@]}"; do want+=(-b "$i"); done
-kmutil create -z -x -V development -a arm64e -n boot -s none --build 25F71 "${roots[@]}" -B "$work/made" -k "$work/kernel" "${want[@]}" > "$work/kmutil.txt" 2>&1 || true
+kmutil create -z -x -V development -a arm64e -n boot -s none --build "$build" "${roots[@]}" -B "$work/made" -k "$work/kernel" "${want[@]}" > "$work/kmutil.txt" 2>&1 || true
 [ -s "$work/made.development" ] || { tail -20 "$work/kmutil.txt" | cut -c1-600 >&2; stop "kmutil has made no collection"; }
 inside="$(kmutil inspect --no-header -B "$work/made.development" | awk '{print $1}')"
 for i in "${ids[@]}"; do grep -Fxq "$i" <<< "$inside" || stop "$i is not in the collection"; done
+if grep -Fxq com.apple.iokit.IONVMeFamily <<< "$inside" && grep -Fxq com.apple.iokit.AppleVirtIOStorage <<< "$inside"; then
+    stop "REFUSED: Apple's IONVMeFamily and AppleVirtIOStorage have a class of the same name, and the kernel starts only one of them: the NVMe drive would be missing. Leave AppleVirtIOStorage out"
+fi
 if grep -Fxq io.xcr.BroadcomBCM2712HEVC <<< "$inside" && grep -Fxq com.apple.driver.AppleVideoToolboxParavirtualization <<< "$inside"; then
     stop "REFUSED: BroadcomBCM2712HEVC and Apple's AppleVideoToolboxParavirtualization have a class of the same name, and both are in it. Leave Apple's out, or add --without HEVC --without IOMMU"
 fi
 mv -n "$work/made.development" "$out"; [ ! -e "$work/made.development" ] || stop "$out has come meanwhile, and stays as it is"
-echo "$out: $(wc -l <<< "$inside" | tr -d ' ') kexts, of which ours:$(grep '^io\.xcr\.' <<< "$inside" | sed 's/^io\.xcr\./ /' | tr -d '\n')"
+echo "$out, for $build: $(wc -l <<< "$inside" | tr -d ' ') kexts, of which ours:$(grep '^io\.xcr\.' <<< "$inside" | sed 's/^io\.xcr\./ /' | tr -d '\n')"

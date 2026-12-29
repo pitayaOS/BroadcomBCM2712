@@ -551,7 +551,7 @@ private:
     }
 
     /// The bit for automatic flow control can be set, and cleared. A UART without it reads 0. What the bit does is not to be seen in loopback: there CTS is
-    /// RTS as it was written, and nothing stops (the Pi's). At the pins it works, as we measured there.
+    /// RTS as it was written, and nothing stops (the Pi's). At the pins it works.
     bool hasAutomatic() const
     {
         const auto stays = [&](uint32_t bit) -> bool {

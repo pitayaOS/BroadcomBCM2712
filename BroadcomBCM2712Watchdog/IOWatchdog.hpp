@@ -16,12 +16,17 @@
 //    stop()              disableWatchdog(), IOService::stop()
 //    checkWatchdog()     panics if watchdogd has not checked in for too long. Nobody but a subclass calls it
 //    extendWatchdog()    nobody calls it
+//    userspaceDisableUserspaceMonitoring()
+//                        what watchdogd's own call for it does: from then on userspaceCheckEnabled() says no, as with wdt=-1. It only reads its first argument. watchdogd asks
+//                        that right after its start, before anything else, and ends without an error if the answer is no
 //
 
 #ifndef IOWatchdog_hpp
 #define IOWatchdog_hpp
 
 #include <IOKit/IOService.h>
+
+struct IOExternalMethodArguments;
 
 class IOWatchdog : public IOService
 {
@@ -38,6 +43,7 @@ public:
     virtual void publishProperties();
 
     void checkWatchdog();                                                                       // not virtual
+    static IOReturn userspaceDisableUserspaceMonitoring(OSObject *target, void *, IOExternalMethodArguments *);
 
 private:
     UInt8 _apple[0xf8 - sizeof(IOService)];

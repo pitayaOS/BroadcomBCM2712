@@ -7,7 +7,7 @@
 //
 //  How long commands take, by kind, and why one that is old has not ended. No kernel dependencies, for the unit tests.
 //
-//  With one drive single commands take 0.4 to 1 second, with another none was seen over 50 ms. These numbers are to say which kind it is, and whether the
+//  With one drive single commands can take 0.4 to 1 second, with another they are usually under 50 ms. These numbers are to say which kind it is, and whether the
 //  drive is slow or its answer is not taken. Nothing is done about it here.
 //
 
@@ -18,7 +18,7 @@
 
 namespace NVMe {
 
-/// No data: a flush, as a rule. Write: also a trim, whose list goes to the drive. Admin: all that goes to the administrator's queue, which has numbers of its own for commands; up to 1.0.0d10 a log page counted as a read
+/// No data: a flush, as a rule. Write: also a trim, whose list goes to the drive. Admin: all that goes to the administrator's queue, which has numbers of its own for commands: so a log page is not counted as a read
 enum class Kind : uint8_t { noData, read, write, admin, count };
 
 /// `queue`: the number of the queue that the command goes to. `bytes`: of its data
@@ -75,7 +75,7 @@ Held look(Drive &drive)
     return (drive.status() & 1 << 3) != 0 ? Held::notDelivered : Held::notAnswered;
 }
 
-constexpr uint32_t kLooks = 20;                                 ///< With 5 ms between them: together longer than the 38 ms for which Apple's handler was seen to keep the drive masked
+constexpr uint32_t kLooks = 20;                                 ///< With 5 ms between them: together longer than Apple's handler keeps the drive masked, which can be 38 ms
 
 /// One look does not do while other commands come and go: the drive is masked, or asks for its interrupt, for the answer to one of those. Only what lasts holds up the
 /// oldest command; if it changes, answers are being taken, and this command's is not among them. `count`: the command has ended meanwhile, and nothing is known.

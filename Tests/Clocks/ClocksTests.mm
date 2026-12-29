@@ -33,9 +33,10 @@ struct Request {
 struct Firmware {
     PretendBoard board;
     uint64_t now = 10 * kSecond;                                ///< Since the board's start
-    uint64_t slow = 0;                                          ///< Microseconds for each question; 0: as measured on a Pi
+    uint64_t slow = 0;                                          ///< Microseconds for each question; 0: as on a Pi
     uint64_t silentUntil = 0;
     uint32_t silentFor = 0;                                     ///< Only this tag gets no answer
+    bool noWay = false;                                         ///< A kernel without the function: no question reaches the board
     int endsWith = -1;                                          ///< The driver ends while this question, by number, is with the firmware
     bool ends = false;
     uint32_t questions = 0;
@@ -86,7 +87,7 @@ struct Firmware {
             clearSince = ~0ull;                                 // who knows what is now
             return Outcome::timeout;
         }
-        const Outcome outcome = board.answer(tag, words, count, now) ? Outcome::good : Outcome::unsupported;
+        const Outcome outcome = !noWay && board.answer(tag, words, count, now) ? Outcome::good : Outcome::unsupported;
         if (tag == 0x00030080) {
             uint32_t said = board.slows;
             const bool known = outcome == Outcome::good && board.code == 0 && (board.says == nullptr || Clocks::parseThrottled(board.says, said));
@@ -148,10 +149,19 @@ bool is(const Request &r, uint32_t clock, uint32_t rate) { return r.clock == clo
 
 @implementation ClocksTests
 
-/// Whatever happens: without the boot argument no tag goes out that changes something.
-- (void)testWithoutTheArgumentItOnlyReads
+/// Nobody has to type anything. Only 0 switches it off
+- (void)testWhoeverTypesNothingHasTheFullClocks
 {
-    Machine m(false);
+    XCTAssertTrue(Clocks::isWanted(false, 0));
+    XCTAssertTrue(Clocks::isWanted(true, 1));                   // as loaders give it
+    XCTAssertTrue(Clocks::isWanted(true, 2));
+    XCTAssertFalse(Clocks::isWanted(true, 0));
+}
+
+/// Whatever happens: with bcm2712-full-clocks=0 no tag goes out that changes something.
+- (void)testSwitchedOffItOnlyReads
+{
+    Machine m(Clocks::isWanted(true, 0));
     m.look();
     XCTAssertEqual(m.keeper.arm().measured, 2400030464u);
     XCTAssertEqual(m.keeper.core().measured, 910007424u);
@@ -930,7 +940,34 @@ bool is(const Request &r, uint32_t clock, uint32_t rate) { return r.clock == clo
     XCTAssertEqual(m.board.changes, 1u);
 }
 
-/// The words that a Pi's firmware gave under Linux. A measurement's answer has 0 where the others repeat the clock's number.
+/// A kernel without the function bcm2712-firmware: one line that says so, and none that says that something is asked for or that blames the firmware
+- (void)testNoWayToTheFirmware
+{
+    for (bool wanted : { true, false }) {
+        Machine m(wanted);
+        m.firmware.noWay = true;
+        m.run(kHour);
+        XCTAssertEqual(m.firmware.requests.size(), 0u);
+        XCTAssertEqual(m.shown().state, State::noWay);
+        XCTAssertEqual(std::string(Clocks::kStates[static_cast<uint32_t>(m.shown().state)]), "nothing asked: no question reaches the firmware");
+        XCTAssertEqual(m.log(), "no question reaches the firmware, the kernel may lack bcm2712-firmware: nothing is asked for\n");
+        m.firmware.noWay = false;                               // the first answer: all begins as at a start, at once
+        m.look();
+        XCTAssertEqual(m.firmware.requests.size(), wanted ? 1u : 0u);
+        XCTAssertEqual(m.shown().state, wanted ? State::holds : State::reads);
+        XCTAssertEqual(m.firmware.lines.size(), wanted ? 3u : 2u);
+        XCTAssertEqual(m.firmware.lines[1].rfind(wanted ? "started, asks for the full clocks: ARM 1500 MHz" : "started, only reads: ARM 1500 MHz", 0), 0u, @"%s", m.log().c_str());
+        XCTAssertNotEqual(m.firmware.lines[1].find("ARM 1500 to 2400 MHz"), std::string::npos);
+    }
+    Machine m(true);                                            // one that has been silent is there
+    m.firmware.silentUntil = m.firmware.now + kSecond;
+    m.look();
+    m.firmware.noWay = true;
+    m.look();
+    XCTAssertEqual(m.shown().state, State::noThrottling);
+}
+
+/// The words with which a Pi's firmware answers. A measurement's answer has 0 where the others repeat the clock's number.
 - (void)testTheWordsOfARealAnswer
 {
     struct Real {
@@ -946,7 +983,7 @@ bool is(const Request &r, uint32_t clock, uint32_t rate) { return r.clock == clo
             now += 1'000;
             const struct { uint32_t tag, about, first, second; } all[] = {
                 { 0x00030047, 3, 0, 0x8f0d9c00 }, { 0x00030047, 4, 0, 0x363da980 }, { 0x00030002, 3, 3, 0x8f0d1800 }, { 0x00030004, 3, 3, 0x8f0d1800 }, { 0x00030007, 4, 4, 0x1dcd6500 },
-                { 0x00030007, 3, 3, 1500000000 }, { 0x00030004, 4, 4, 910000000 }, { 0x00030006, 0, 0, 49300 },     // these from the driver's own log on a Pi, without the raw words
+                { 0x00030007, 3, 3, 1500000000 }, { 0x00030004, 4, 4, 910000000 }, { 0x00030006, 0, 0, 49300 },     // the driver's log has only the numbers of these; the first words follow the rule
             };
             if (tag == 0x00030080) {
                 words[0] = 0;
@@ -1082,7 +1119,7 @@ bool is(const Request &r, uint32_t clock, uint32_t rate) { return r.clock == clo
     }
 }
 
-/// Of one core: 0.025 % with the times measured on a Pi, and never more than 0.06 %, whatever changes all the time, how long the questions take, or how often there is no answer.
+/// Of one core: 0.025 % with the times of a Pi, and never more than 0.06 %, whatever changes all the time, how long the questions take, or how often there is no answer.
 /// Only a firmware that takes almost half a second for each question comes to 0.3 %.
 - (void)testShareOfACore
 {

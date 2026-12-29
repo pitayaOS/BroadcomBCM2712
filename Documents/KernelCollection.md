@@ -1,30 +1,40 @@
 # Making a kernel collection
 
-macOS on a Raspberry Pi 5 starts from one file that holds the kernel and all its kexts: a kernel collection. `Tools/collection.sh` makes one with these drivers, on a Mac, out of Apple's Kernel Debug Kit, the kernel for the Pi and the kexts that you have built. It needs no root, installs and loads nothing, and changes nothing of Apple's: it works on copies.
+macOS on a Raspberry Pi 5 starts from one file that holds the kernel and all its kexts: a kernel collection. `Tools/collection.sh` makes one with these drivers, **for macOS 26.5 (25F71) or 26.7.5 (25G450),** on a Mac, out of Apple's Kernel Debug Kit, the kernel for the Pi and the kexts that you have built. It needs no root, installs and loads nothing, and changes nothing of Apple's: it works on copies.
 
-| What | How it was tried |
+| What | State |
 |---|---|
-| The script as it is here, with a kernel from [pitayaOS/xnu](https://github.com/pitayaOS/xnu) and the KDK for 26.5 | On one Mac with macOS 27.2 |
-| Its collection starts from an NVMe drive, writes and reads it | In the simulator (QEMU): about 230,000 blocks written by four processes at once, every block of the drive compared, none wrong; also with a drive that reports errors, and one that stops answering |
-| With `BroadcomBCM2712HEVC` and `BroadcomBCM2712IOMMU`, which are new in it | The collection was made on a Mac with macOS 27.3, 53 kexts. It has not been started anywhere yet |
-| Its collection on a Pi | Not yet. Pis run collections made the same way by an older script of ours |
+| Making a collection for macOS 26.5 | Works on a Mac with macOS 27.2 or 27.3 |
+| Making one for macOS 26.7.5 | Works |
+| A collection that starts a whole macOS | `--macos`, for 26.5 (25F71). For 26.7.5 there is no list of Apple's kexts yet |
+| Starting from an NVMe drive with such a collection | Experimental |
+| Starting with a collection that has `BroadcomBCM2712HEVC` and `BroadcomBCM2712IOMMU` in it | Experimental |
+
+**Keep the collection that worked last,** and a way to start the Pi with it.
 
 ## What you need
 
-- **Apple's Kernel Debug Kit (KDK) for macOS 26.5 (25F71)**, from [developer.apple.com](https://developer.apple.com/download/all/?q=Kernel%20Debug%20Kit), installed at its usual place, or its folder in `$KDK`. The script refuses another version.
-- **The kernel:** `kernel.development.bcm2712`, built from [pitayaOS/xnu](https://github.com/pitayaOS/xnu).
+- **Apple's Kernel Debug Kit (KDK) of the macOS that is to start,** 26.5 (25F71) or 26.7.5 (25G450), from [developer.apple.com](https://developer.apple.com/download/all/?q=Kernel%20Debug%20Kit), installed at its usual place, or its folder in `$KDK`. If both are there the script takes that of 26.5, unless `$KDK` names the other. It refuses every other version, and says at the end for which one the collection is.
+- **The kernel:** `kernel.development.bcm2712`, built from [pitayaOS/xnu](https://github.com/pitayaOS/xnu#building), where it lies in `BUILD/development/xnu`. It is the kernel of macOS 26.5. There is none of 26.7.5's own, and with that version it is experimental.
 - **The kexts:** `Tools/build.sh`.
 
 ## How to use it
 
 ```sh
 Tools/build.sh
-Tools/collection.sh <kernel> ~/pi.kc                                               # all of this project's drivers
-Tools/collection.sh <kernel> ~/pi.kc --without NVMe --without PCIe                 # without a drive
-Tools/collection.sh <kernel> ~/pi.kc --kext ~/RP1/build/xcode/Build/Products/Release/RP1.kext
+Tools/collection.sh <kernel> ~/pi.kc --macos                                       # a whole macOS 26.5, with all of this project's drivers
+Tools/collection.sh <kernel> ~/pi.kc                                               # these drivers and what they need
+Tools/collection.sh <kernel> ~/pi.kc --macos --without NVMe --without PCIe         # without a drive
+RP1=~/RP1/build/xcode/Build/Products/Release
+Tools/collection.sh <kernel> ~/pi.kc --macos --kext "$RP1/RP1.kext" --kext "$RP1/RP1Fan.kext"   # with the Pi's fan
+KDK=/Library/Developer/KDKs/KDK_26.7.5_25G450.kdk Tools/collection.sh <kernel> ~/pi.kc    # for macOS 26.7.5
 ```
 
-`--kext` takes further kexts, for example those of [RP1](https://github.com/pitayaOS/RP1). A plain name after them is the identifier of one of Apple's kexts in the KDK; what it needs comes along, as Apple's `com.apple.driver.watchdog` does with BroadcomBCM2712Watchdog. **A whole macOS needs many more of Apple's kexts than this script puts in by itself**: file systems, networking, security, graphics. Which ones is not described here yet. While it works, everything lies in `<output>.work`, which goes at the end. At the first thing that is wrong it stops with a message and leaves no collection behind. If there is already something at `<output>` it does not begin: nothing is replaced.
+**Each of these also puts in `BroadcomBCM2712Clocks`, which keeps the processor at its full clock from the first start on.** Have a working fan or cooler on the Pi, or add `--without Clocks`. The Pi's fan turns only with `RP1.kext` and `RP1Fan.kext` in the collection.
+
+`--kext` takes further kexts, for example those of [RP1](https://github.com/pitayaOS/RP1). A plain name after them is the identifier of one of Apple's kexts in the KDK; what it needs comes along, as Apple's `com.apple.driver.watchdog` does with BroadcomBCM2712Watchdog. **A whole macOS needs many more of Apple's kexts,** for file systems, networking, security and graphics: `--macos` takes them out of the KDK, by the names in `Tools/apple-kexts/25F71.txt`. **Do not add Apple's `HFS.kext` and `pthread.kext`:** the kernel has both built in, and panics with them. While it works, everything lies in `<output>.work`, which goes at the end. At the first thing that is wrong it stops with a message and leaves no collection behind. If there is already something at `<output>` it does not begin: nothing is replaced.
+
+**The file goes onto the Pi through the loader:** [planckBoot](https://github.com/pitayaOS/planckBoot) takes it as `--kernel` and makes `macos.img` of it, see [its page](https://github.com/pitayaOS/planckBoot/blob/main/Using.md#building). `--build` there is the build that the script names at its end, `25F71` or `25G450`.
 
 **It refuses `BroadcomBCM2712PCIe` without `BroadcomBCM2712NVMe`.** Apple's own NVMe driver would then take the drive, and data on it could be damaged ([why](BroadcomBCM2712NVMe.md)).
 
@@ -34,7 +44,7 @@ Tools/collection.sh <kernel> ~/pi.kc --kext ~/RP1/build/xcode/Build/Products/Rel
 Tools/collection.sh <kernel> ~/pi.kc --without HEVC --without IOMMU
 ```
 
-**It also refuses it together with Apple's `AppleVideoToolboxParavirtualization`,** which has a class of the same name. That kext can come along as something that another one needs, so the finished collection is looked at. Nobody has tried to start one with both.
+**It also refuses it together with Apple's `AppleVideoToolboxParavirtualization`,** which has a class of the same name. That kext can come along as something that another one needs, so the script looks at the finished collection. What macOS does with both is not known.
 
 Its helper is no kext, and is not in the collection: `Tools/HEVC/install.sh` installs it on the Pi.
 
@@ -57,12 +67,12 @@ A kext with five functions that IONVMeFamily links to. They belong to the memory
 
 `nvme_ppl_get_desc`, `pmap_iommu_alloc_contiguous_pages`, `pmap_iommu_init`, `pmap_iommu_ioctl`, `pmap_iommu_map`
 
-**None does what the real one does. Whoever calls one stops the machine with a panic that names it.** What is lost by it: the drivers in that family for the SSD controllers inside Apple's chips (`AppleANS2NVMeController`, `AppleANS2CGNVMeController`, `AppleANS2CGv2Controller`). A Pi has no such controller, so none of them ever starts there. `IONVMeController`, which drives any NVMe drive and on which `BroadcomBCM2712NVMe` is built, calls none of the five. That was seen in the binary, and in the simulator no call ever came.
+**None does what the real one does. Whoever calls one stops the machine with a panic that names it.** What is lost by it: the drivers in that family for the SSD controllers inside Apple's chips (`AppleANS2NVMeController`, `AppleANS2CGNVMeController`, `AppleANS2CGv2Controller`). A Pi has no such controller, so none of them ever starts there. `IONVMeController`, which drives any NVMe drive and on which `BroadcomBCM2712NVMe` is built, calls none of the five, as its binary shows.
 
 ## Sources
 
 | What | From |
 |---|---|
 | Where owners stand in an HFS+ volume | Apple's Technical Note TN1150 |
-| The names of the five functions, of the section and of its segment | Seen in the binaries of the KDK for 26.5, as a linker sees them |
+| The names of the five functions, of the section and of its segment | The binaries of the KDK for 26.5, as a linker sees them |
 | How a section's name stands in a binary | Apple's `mach-o/loader.h` |

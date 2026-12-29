@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include "BootloaderFilter.hpp"
 #include "MailboxCalls.h"
 
 namespace Mailbox {
@@ -26,6 +27,7 @@ namespace Mailbox {
 constexpr uint32_t kTextTag = 0x00030080, kRevisionTag = 0x00010002;
 constexpr uint32_t kWords = 58;                                 ///< What the platform expert takes in one message
 constexpr uint32_t kTextRoom = 4 * (kWords - 1);                ///< After the result code; with the zero at the end
+static_assert(filteredLimit(kTextRoom) <= kMailboxTextLimit);   // the filter makes texts longer, but never too long for an app's buffer
 constexpr uint64_t kRestTimes = 3;                              ///< The rest after an answer, in times that it took: a quarter of the mailbox's time at most is ours
 // Microseconds, as all times in this file
 constexpr uint64_t kShortestRest = 1'000;                       ///< So that whoever waits at the platform expert's lock gets it, however quick the answer was
@@ -36,7 +38,7 @@ constexpr uint32_t kTimeClasses = 5;
 constexpr uint32_t timeClass(uint64_t microseconds) { return microseconds < 1'000 ? 0 : microseconds < 5'000 ? 1 : microseconds < 10'000 ? 2 : microseconds < 30'000 ? 3 : 4; }
 constexpr uint64_t kLongestWait = 150'000;                      ///< After a question without an answer: only so much of the rest is waited for
 
-enum class Outcome { good, badArgument, noSpace, unsupported, timeout };
+enum class Outcome { good, badArgument, noSpace, unsupported, timeout, notPrivileged };
 
 /// By number, as in MailboxCalls.h. All of them only read.
 constexpr const char *kTexts[] = {
@@ -45,10 +47,15 @@ constexpr const char *kTexts[] = {
     "measure_clock emmc", "measure_clock pixel", "measure_clock vec", "measure_clock hdmi", "measure_clock dpi",
     "measure_volts core", "measure_volts sdram_c", "measure_volts sdram_i", "measure_volts sdram_p",
     "pmic_read_adc", "version", "get_config usb_max_current_enable",
+    "bootloader_config", "bootloader_version",
+    "get_config arm_freq", "get_config v3d_freq", "get_config over_voltage_delta", "get_config temp_limit", "get_config force_turbo",
 };
 static_assert(sizeof(kTexts) / sizeof(kTexts[0]) == kMailboxRequests);
 
-/// The power chip's channels in the firmware's own order, as a Pi gave them. The whole table does not fit into one message.
+/// The two whose answers can hold what identifies the board or its owner: any program gets them filtered, root alone as they are
+constexpr bool isBootloaders(uint64_t request) { return request == kMailboxBootloaderConfig || request == kMailboxBootloaderVersion; }
+
+/// The power chip's channels in the firmware's own order. The whole table does not fit into one message.
 constexpr const char *kChannels[] = {
     "3V7_WL_SW_A", "3V3_SYS_A", "1V8_SYS_A", "DDR_VDD2_A", "DDR_VDDQ_A", "1V1_SYS_A", "0V8_SW_A", "VDD_CORE_A", "3V3_DAC_A", "3V3_ADC_A", "0V8_AON_A", "HDMI_A",
     "3V7_WL_SW_V", "3V3_SYS_V", "1V8_SYS_V", "DDR_VDD2_V", "DDR_VDDQ_V", "1V1_SYS_V", "0V8_SW_V", "VDD_CORE_V", "3V3_DAC_V", "3V3_ADC_V", "0V8_AON_V", "HDMI_V",
@@ -57,6 +64,7 @@ constexpr const char *kChannels[] = {
 
 /// `Firmware` has ask(tag, words, count), which gives good, timeout or unsupported; microseconds(), which never goes back; sleep(microseconds); a `Lock` with
 /// valid(), lock() and unlock(); wait(lock, event, until), which gives the lock back while it sleeps and is false when that time has come; and wake(lock, event).
+/// callerIsRoot() says whether the program whose call this is has the effective user 0, now; wipe(at, size) makes zeros of memory that nobody reads any more.
 template <typename Firmware>
 class Answers
 {
@@ -65,27 +73,44 @@ public:
 
     bool valid() const { return _lock.valid(); }
 
-    /// What the firmware says, or said a moment ago. Only `good` gives a text, and all of it. The age is in milliseconds.
+    /// What the firmware says, or said a moment ago. Only `good` gives a text, and all of it. The age is in milliseconds. An answer that is perhaps cut is `unsupported`.
     Outcome read(uint64_t request, char *text, size_t room, uint32_t &length, int32_t &code, uint64_t &age)
     {
-        if (request >= kMailboxRequests) {
+        uint32_t flags = 0;
+        return give(request, false, text, room, length, code, age, flags);
+    }
+
+    /// The same, but one that is perhaps cut is `good`, too, and `flags` says so, and whether something is hidden: those of kMailboxReadWhole
+    Outcome readWhole(uint64_t request, char *text, size_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags)
+    {
+        return give(request, true, text, room, length, code, age, flags);
+    }
+
+    /// The bootloader's settings or version as the firmware gives them, for root alone. Each call is looked at, and before anything is asked: a program can open its
+    /// connection as root and then give its rights up. The text goes from the message straight to the caller. It is never in `_kept`, so no other call can come upon it, and each call has a question of its own
+    Outcome readOpen(uint64_t request, char *text, size_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags)
+    {
+        if (!firmware.callerIsRoot()) {
+            return Outcome::notPrivileged;
+        }
+        if (!isBootloaders(request)) {
             return Outcome::badArgument;
         }
-        const uint64_t until = firmware.microseconds() + kLongestCall;
-        Kept &kept = _kept[request];
-        _lock.lock();
-        Outcome outcome = fresh(kept, request, until);
-        if (outcome == Outcome::good && kept.length > room) {
-            outcome = Outcome::noSpace;
+        Message message(firmware);
+        Turn turn;
+        uint64_t put = 0;
+        if (const Outcome outcome = askMessage(firmware.microseconds() + kLongestCall, turn, false, kTexts[request], message, put); outcome != Outcome::good) {
+            return outcome;
         }
-        if (outcome == Outcome::good) {
-            memcpy(text, kept.text, kept.length);
-            length = kept.length;
-            code = kept.code;
-            age = (firmware.microseconds() - kept.put) / 1000;
+        if (message.length > room) {
+            return Outcome::noSpace;
         }
-        _lock.unlock();
-        return outcome;
+        memcpy(text, message.text(), message.length);
+        length = static_cast<uint32_t>(message.length);
+        code = message.code();
+        flags = message.isCut ? kMailboxPerhapsCut : 0;
+        age = (firmware.microseconds() - put) / 1000;
+        return Outcome::good;
     }
 
     /// The board's revision code; 0 if the firmware does not say. It never changes, so it is asked for until it is known, but not all the time.
@@ -121,9 +146,25 @@ private:
         uint64_t put = 0, ended = 0;                            ///< When its (first) question was put, and when all was there
         int32_t code = 0;
         uint32_t length = 0;
+        uint32_t flags = 0;                                     ///< Those of kMailboxReadWhole
         uint32_t next = 0;                                      ///< The table's: the channel with which the next call goes on, if a call's time was over there
         uint32_t silences = 0;                                  ///< The table's: how often the firmware had fallen silent when it was begun
         char text[kMailboxTextLimit];
+    };
+    /// A question with its answer, as the firmware gives it: unfiltered. However its owner is left, nothing of it stays in the memory that it had
+    struct Message {
+        Firmware &firmware;
+        uint32_t words[kWords] = {};
+        size_t length = 0;                                      ///< The answer's, without half a line at the cut and without newlines at the end
+        bool isCut = false;
+
+        explicit Message(Firmware &asked) : firmware(asked) {}
+        Message(const Message &) = delete;
+        Message &operator=(const Message &) = delete;
+        ~Message() { firmware.wipe(words, sizeof(words)); }
+
+        int32_t code() const { return static_cast<int32_t>(words[0]); }
+        const char *text() const { return reinterpret_cast<const char *>(words + 1); }
     };
     struct Turn {
         Turn *next = nullptr;
@@ -138,6 +179,32 @@ private:
     uint32_t _silences = 0;                                     ///< How many did not
     uint32_t _revision = 0;
     uint64_t _revisionFrom = 0;                                 ///< Not asked for before that
+
+    Outcome give(uint64_t request, bool takesCut, char *text, size_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags)
+    {
+        if (request >= kMailboxRequests) {
+            return Outcome::badArgument;
+        }
+        const uint64_t until = firmware.microseconds() + kLongestCall;
+        Kept &kept = _kept[request];
+        _lock.lock();
+        Outcome outcome = fresh(kept, request, until);
+        if (outcome == Outcome::good && !takesCut && (kept.flags & kMailboxPerhapsCut) != 0) {
+            outcome = Outcome::unsupported;
+        }
+        if (outcome == Outcome::good && kept.length > room) {
+            outcome = Outcome::noSpace;
+        }
+        if (outcome == Outcome::good) {
+            memcpy(text, kept.text, kept.length);
+            length = kept.length;
+            code = kept.code;
+            flags = kept.flags;
+            age = (firmware.microseconds() - kept.put) / 1000;
+        }
+        _lock.unlock();
+        return outcome;
+    }
 
     /// With the lock: `kept` is as new as promised after this if it says so, and stays that as long as the lock is held. Gives the lock back meanwhile. One caller
     /// asks, and those who want the same wait for that.
@@ -160,8 +227,9 @@ private:
         kept.asked = false;
         _lock.unlock();
         kept.code = 0;
+        kept.flags = 0;
         Turn turn;
-        const Outcome outcome = isTable ? askTable(until, turn, kept) : askText(until, turn, false, kTexts[request], kept.text, kept.length, kept.code, kept.put);
+        const Outcome outcome = isTable ? askTable(until, turn, kept) : askText(until, turn, false, request, kTexts[request], kept.text, sizeof(kept.text), kept.length, kept.code, kept.put, kept.flags);
         _lock.lock();
         if (turn.inLine) {
             leave(turn);
@@ -238,29 +306,50 @@ private:
         return outcome;
     }
 
-    /// `text` must have kTextRoom bytes.
-    Outcome askText(uint64_t until, Turn &turn, bool again, const char *question, char *text, uint32_t &length, int32_t &code, uint64_t &put)
+    /// Only `good` has a text
+    Outcome askMessage(uint64_t until, Turn &turn, bool again, const char *question, Message &message, uint64_t &put)
     {
-        uint32_t words[kWords] = {};
         const size_t size = strlen(question);
         if (size >= kTextRoom) {
             return Outcome::badArgument;
         }
-        memcpy(words + 1, question, size);
-        if (const Outcome outcome = ask(until, turn, again, kTextTag, words, kWords, put); outcome != Outcome::good) {
+        memcpy(message.words + 1, question, size);
+        if (const Outcome outcome = ask(until, turn, again, kTextTag, message.words, kWords, put); outcome != Outcome::good) {
             return outcome;
         }
-        const char *const answer = reinterpret_cast<const char *>(words + 1);
-        size_t end = strnlen(answer, kTextRoom);
-        if (end == kTextRoom) {                                 // cut off: more than fits into a message
-            return Outcome::unsupported;
+        const char *const answer = message.text();
+        size_t end = strnlen(answer, kTextRoom - 1);            // the last byte is the zero's; if something else is there, it is not the text's
+        const bool isCut = end == kTextRoom - 1;                // all the room is taken, also by newlines: so before any of them goes
+        while (isCut && end > 0 && answer[end - 1] != '\n') {   // half a line can say something else than the whole one
+            end--;
         }
         while (end > 0 && answer[end - 1] == '\n') {
             end--;
         }
-        memcpy(text, answer, end);
-        length = static_cast<uint32_t>(end);
-        code = static_cast<int32_t>(words[0]);
+        message.length = end;
+        message.isCut = isCut;
+        return Outcome::good;
+    }
+
+    /// `text` has `room` bytes. What only root may see is hidden before anything is written there
+    Outcome askText(uint64_t until, Turn &turn, bool again, uint64_t request, const char *question, char *text, size_t room, uint32_t &length, int32_t &code, uint64_t &put, uint32_t &flags)
+    {
+        Message message(firmware);
+        if (const Outcome outcome = askMessage(until, turn, again, question, message, put); outcome != Outcome::good) {
+            return outcome;
+        }
+        Filtered filtered { text, room };
+        if (isBootloaders(request)) {
+            filter(message.text(), message.length, request == kMailboxBootloaderVersion, filtered);
+        } else {
+            filtered.adds(message.text(), message.length);
+        }
+        if (filtered.isFull) {
+            return Outcome::unsupported;
+        }
+        length = static_cast<uint32_t>(filtered.length);
+        code = message.code();
+        flags = (message.isCut ? kMailboxPerhapsCut : 0) | (filtered.hides ? kMailboxSomethingHidden : 0);
         return Outcome::good;
     }
 
@@ -282,17 +371,17 @@ private:
             const char *const channel = kChannels[kept.next];
             char question[40] = "pmic_read_adc ", line[kTextRoom];
             strlcat(question, channel, sizeof(question));
-            uint32_t length = 0;
+            uint32_t length = 0, flags = 0;
             int32_t code = 0;
             uint64_t put = 0;
-            const Outcome outcome = askText(until, turn, kept.next + 1 < channels, question, line, length, code, put);
+            const Outcome outcome = askText(until, turn, kept.next + 1 < channels, kMailboxPowerChip, question, line, sizeof(line), length, code, put, flags);
             if (outcome == Outcome::timeout) {
                 return outcome;                                 // the next call goes on here
             }
             if (kept.next == 0) {
                 kept.put = put;                                 // the oldest line's
             }
-            if (outcome != Outcome::good || code != 0 || !isLineOf(channel, line, length)) {
+            if (outcome != Outcome::good || code != 0 || flags != 0 || !isLineOf(channel, line, length)) {
                 continue;
             }
             if (kept.length + 1 + length > sizeof(kept.text)) {

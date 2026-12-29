@@ -101,7 +101,7 @@ bool BroadcomBCM2712GPIO::mapRegisters()
     return true;
 }
 
-/// The registers with our pins in them, as they were found: to compare with what Linux shows.
+/// The registers with our pins in them, as the driver found them.
 void BroadcomBCM2712GPIO::logRegisters() const
 {
     const Field first = functionField(_layout, kFirst), second = functionField(_layout, kLast);

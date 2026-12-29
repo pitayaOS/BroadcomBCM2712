@@ -14,6 +14,20 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4AF330D79F840083ADEE"
+               BuildableName = "BroadcomBCM2712Display.kext"
+               BlueprintName = "BroadcomBCM2712Display"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "D7FE4B2C30D79FE00083ADEE"
                BuildableName = "BroadcomBCM2712Watchdog.kext"
                BlueprintName = "BroadcomBCM2712Watchdog"
@@ -59,6 +73,20 @@
                BlueprintIdentifier = "D7FE500130D90A000083ADEE"
                BuildableName = "BroadcomBCM2712Mailbox.kext"
                BlueprintName = "BroadcomBCM2712Mailbox"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE530130D910000083ADEE"
+               BuildableName = "BroadcomBCM2712Sound.kext"
+               BlueprintName = "BroadcomBCM2712Sound"
                ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -168,6 +196,16 @@
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
       shouldUseLaunchSchemeArgsEnv = "YES">
       <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE4B0130D79F840083ADEE"
+               BuildableName = "CompositorTests.xctest"
+               BlueprintName = "CompositorTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
          <TestableReference
             skipped = "NO">
             <BuildableReference

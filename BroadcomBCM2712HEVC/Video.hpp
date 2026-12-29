@@ -8,10 +8,10 @@
 //  The way of the programs' films to the decoder. VideoToolbox believes that it runs in a guest, with video decoders in the host, if there is a service of the
 //  class AppleVideoToolboxParavirtualizationDriver; it then sends that service each HEVC film that a program plays, frame by frame, and takes the pictures back in
 //  surfaces of its own. The messages are those of macOS 26.5 (Messages.h reads and writes them). Apple does not document them, and they can change with any
-//  version of macOS. Their order, the time limits and the programs' habits are as we saw them in macOS 26.5.
+//  version of macOS. Their order, the time limits and the programs' habits are those of macOS 26.5.
 //
 //  Both classes must have the names that Apple's have: VideoToolbox looks for the first, sandbox profiles allow the second. Apple's own kext with these names
-//  matches a virtio device, which a Raspberry Pi does not have. It was not in the kernel collections with which this was tried.
+//  matches a virtio device, which a Raspberry Pi does not have. It must not be in the same kernel collection as this one.
 //
 //  One frame: `dfrm` comes with the coded bytes, which are copied once and given to the decoder's thread (BroadcomBCM2712HEVC.hpp). When the thread knows that the frame
 //  gives a picture, it asks the program for a surface (`Dbuf`); when the picture is in it, the program is told (`Demt`). A frame without a picture, or one

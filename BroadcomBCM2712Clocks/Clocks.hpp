@@ -61,13 +61,17 @@ constexpr uint64_t kRestTimes = 3, kShortestRest = 1'000, kLongestRest = kSecond
 constexpr uint32_t kLines = 4;                                  ///< Lines in the log about changes that are not ours, and one more every 5 minutes
 constexpr uint64_t kNextLine = 5 * kMinute;
 
+/// What the boot argument bcm2712-full-clocks says, if it is there at all: 0 leaves the clocks as they are. Without it, and with any other number, the full clocks are wanted
+constexpr bool isWanted(bool isGiven, uint32_t number) { return !isGiven || number != 0; }
+
 enum class Outcome { good, timeout, unsupported };
 
-enum class State { begins, reads, holds, waits, slowed, leftAlone, notBelieved, noThrottling, notMeasured, onlyArm, silent };
+enum class State { begins, reads, holds, waits, slowed, leftAlone, notBelieved, noThrottling, notMeasured, onlyArm, silent, noWay };
 
 constexpr const char *kStates[] = {
     "not looked yet", "only reads", "full clocks", "asked, waits", "slowed down by the firmware", "left alone: the firmware does not keep the rate", "nothing asked: the firmware's rates are not believable",
     "nothing asked: the firmware does not say if it slows down", "nothing asked: the clock cannot be measured", "full clock for ARM, core is not known", "the firmware does not answer",
+    "nothing asked: no question reaches the firmware",
 };
 
 /// Rates in Hz; 0 is not known
@@ -227,6 +231,7 @@ private:
 
     const bool _wanted;
     Clock _arm { kArm, "ARM" }, _core { kCore, "core" };
+    bool _reached = false;                                      ///< A question has come through: answered, or left without an answer
     bool _started = false;                                      ///< The first line is in the log
     uint32_t _named = 0;                                        ///< ARM's rate as the short question gives it: the one last asked for, by whomever
     bool _throttledKnown = false;
@@ -276,6 +281,10 @@ private:
         shown.silences += outcome == Outcome::timeout;
         shown.all += took;
         shown.longest = took > shown.longest ? took : shown.longest;
+        if (!_reached && outcome != Outcome::unsupported) {
+            _reached = true;
+            _measureFrom = 0;                                   // what was refused before is asked again at once
+        }
         _owed += outcome != Outcome::timeout ? took : 0;        // silence has pauses of its own
         _restUntil = ended + (rest < kShortestRest ? kShortestRest : rest > kLongestRest ? kLongestRest : rest);
         return outcome;
@@ -379,6 +388,9 @@ private:
         if ((due || (_changed && _owed < kAtOnce / 2)) && !measure()) {     // answers that change all the time are no reason to measure each time
             return false;
         }
+        if (!_reached) {
+            return noWay();
+        }
         if (!_started) {
             sayStart();
         }
@@ -387,6 +399,18 @@ private:
             return true;
         }
         return decide();
+    }
+
+    /// Every question so far was refused: a kernel without the function does that. Asked again with each look
+    bool noWay()
+    {
+        shown.state = State::noWay;
+        const uint32_t bit = 1u << static_cast<uint32_t>(State::noWay);
+        if ((_saidOnce & bit) == 0) {
+            _saidOnce |= bit;
+            say("no question reaches the firmware, the kernel may lack bcm2712-firmware: nothing is asked for");
+        }
+        return true;
     }
 
     /// Only here is anything changed. False: no answer

@@ -6,46 +6,56 @@ It exists for [BroadcomBCM2712HEVC](BroadcomBCM2712HEVC.md). By itself it is of 
 
 **It touches the decoder's block only,** at 0x10_0000_5100. The chip has two more of the kind, the display's at 0x5200 and the cameras' at 0x5280. The driver refuses a node with any other place than its own.
 
-## What works, and how it was tried
+## What works
 
-The version's number is still 1.0.0d1, though this build is newer than the others of that number: it works with any watchdog driver that has the guard. It has run on one Pi since 29 December 2026, together with [BroadcomBCM2712HEVC](BroadcomBCM2712HEVC.md) 1.0.0d2.
+- The decoder reaches the memory of its films, and gets no other from the driver.
+- The driver sees and counts what the decoder writes outside of it, as far as that is possible, see "How it works".
+- It works on boards with a C1 or a D0 chip, with any watchdog driver that has the guard.
 
-| What | How it was tried |
-|---|---|
-| The block takes our start, and answers as it did under Linux | On two Pis, both with a D0 chip, with earlier builds |
-| The decoder reaches its memory through our table | On both: all films on BroadcomBCM2712HEVC's page were decoded through it |
-| Nothing is written outside of what was mapped, as far as the driver can see | On both. With the last build before this one after 42 films, 17,906 right pictures and 25 killed helpers: 0 words. Also 0 after 17 damaged films with an earlier one |
-| Every access is as Linux made it | On a Mac: 314 recordings, 314,376 accesses to the block, all the same |
-| Mapping and taking back at random, wrong calls, no address left, a block that answers late or never | On a Mac and in the simulator (QEMU), on a block that was invented for it |
-| This build | On a Pi with a D0 chip: 132 films, 15 damaged ones and 17,892 more pictures, and 0 words written outside. In the simulator: 112 recorded films |
-| A C1 or C0 chip | Not tried. The driver goes on only if the block's first two answers are those that we recorded, on a D0. If another chip answers otherwise the block is not used, and films are macOS's |
-| Sleep | Not tried. The driver does nothing for it |
+## What does not work today
+
+- **A C0 chip** is not tried. The driver treats it like a C1. On every chip it goes on only if the block's first two answers are the known ones.
+- **Sleep** is not supported yet: the driver does nothing for it.
+- **Whether the block stops an access** to an address that nobody mapped is not known.
+
+## When the block is touched
+
+**No boot argument is needed.** With its node in the device tree the driver works by itself. While macOS starts it reads the device tree, waits for the watchdog's guard, and touches no register. The block starts when BroadcomBCM2712HEVC asks for it, after macOS is up and that driver's helper has come. If nobody asks, the block is never touched.
+
+## What it does to security
+
+The decoder reads and writes memory by itself, beside the processor. This driver decides which: only pages that BroadcomBCM2712HEVC names, and only as long as a film needs them. No program can call it, only another kext. As it is not known whether the block stops other accesses, each free address leads to a page that belongs to nobody. A decoder that goes astray writes there, and the count `words written outside of any mapping` tells it.
 
 ## What you need
 
 - The node `DeviceTree/iommu.dtsi` under `arm-io`. The tree in [pitayaOS/DeviceTrees](https://github.com/pitayaOS/DeviceTrees) has it already: add it only to a tree that has none, never twice. For a simulator add `no-hardware`.
 - [`BroadcomBCM2712Watchdog`](BroadcomBCM2712Watchdog.md) in the same collection: without its guard no register is touched. It works with `wdt=-1`, too.
 - The kernel's function `bcm2712-firmware` with the tags of the decoder's clock, see [BroadcomBCM2712HEVC](BroadcomBCM2712HEVC.md), "What you need".
-- The boot argument `iommu=decoder`.
+- A Raspberry Pi 5, with a C1 or a D0 chip. The device tree has to say which one it is: `pin-layout` in the node `gpio` is `c0` for a C0 or C1 and `d0` for a D0, see [BroadcomBCM2712GPIO](BroadcomBCM2712GPIO.md).
+
+No boot argument is needed. These are for switching the driver off, for tests and for the log:
 
 | Boot argument | What it does |
 |---|---|
-| `iommu=decoder` | **Has to be set.** Starts the block. Without it the kext does nothing |
+| `iommu=off` | The driver does not start, and no film is decoded by the chip. `hevc=off` is enough to switch both drivers off |
+| `iommu=decoder` | The driver works also if the device tree does not name the chip. For tests |
 | `iommu=map` | For a simulator: all that comes before the first access to a register, and no access |
-| `log-iommu=<n>` | 1 only errors and basic lines, 2 more detail, the usual. `pilog=<n>` is the same for every driver that prints through `PiLog/` |
+| `log-iommu=<n>` | 1 only errors and basic lines, 2 more detail, the usual, 3 also a short wait after each line of the block's start, so that the last one on the serial port names an access that never came back. `pilog=<n>` is the same for every driver that prints through `PiLog/` |
 
 ## What the log and the registry say
 
-A good start says `the decoder's block: started, device addresses from 0x...`. Other lines:
+While macOS starts the driver says `waits for the watchdog's guard` and then `the decoder's block is not touched before the decoder's driver asks for it`. When the decoder begins it says `the decoder's block: started, device addresses from 0x...`. Other lines:
 
 | Line | What it means |
 |---|---|
+| `the device tree does not say which step of the chip this is ...` | `pin-layout` in the node `gpio` is missing, or is neither `d0` nor `c0` |
+| `the boot argument is none that is known: ...` | There is another word behind `iommu=` than those above |
 | `the decoder's clock is not known to be on: ...` | The kernel's function is missing, or does not let the clock's tags through |
 | `no guard: the block is left alone` | The watchdog's driver has no guard, or did not give it |
 | `the decoder's block: not started` | No memory for the table, or the block did not answer as in the recordings |
 | `A DEVICE WROTE OUTSIDE OF ITS MEMORY: ...` | See the next table. Please report it |
 
-`ioreg -rc BroadcomBCM2712IOMMUDriver -d 1 -w 0` has:
+`ioreg -rc BroadcomBCM2712IOMMUDriver -d 1 -w 0` has these. The first three are there once the block has started:
 
 | Property | What |
 |---|---|
@@ -68,24 +78,24 @@ These are our own decisions, not Linux's:
 - 768 MiB of addresses can be handed out. Linux was seen to use addresses in all of them, with at most 273 MiB mapped at once. Whether the block serves more we do not know.
 - A block that does not give the expected answer in 64 reads is not used again, and what is mapped stays mapped until the next start of macOS. In the recordings the first read was always right.
 
-**For another kext:** `callPlatformFunction()` with `BroadcomBCM2712IOMMUMap` and `BroadcomBCM2712IOMMUUnmap` on this service. [BroadcomBCM2712IOMMU.hpp](../BroadcomBCM2712IOMMU/BroadcomBCM2712IOMMU.hpp) is the whole contract. No kext has to link against this one.
+**For another kext:** `callPlatformFunction()` on this service, with `BroadcomBCM2712IOMMUBegin` once, which starts the block, and then with `BroadcomBCM2712IOMMUMap` and `BroadcomBCM2712IOMMUUnmap`. [BroadcomBCM2712IOMMU.hpp](../BroadcomBCM2712IOMMU/BroadcomBCM2712IOMMU.hpp) is the whole contract. No kext has to link against this one.
 
 ## Known limits
 
-- A second start of the block without switching the Pi off or restarting it was never tried. Nothing here needs one.
-- What most of the values of the start mean we do not know, see below. They were the same at both recorded starts, on one board with one kernel.
+- The block is started once for each start of macOS. If that fails it is not tried again before the next. Whether it bears a second start without a restart of the Pi is not known, and nothing here needs one.
+- What most of the values of the start mean is not known, see below.
 - Which bits of the table the block needs is not known, only which ones Linux writes.
 
 ## Build and test
 
-`Tools/build.sh IOMMU` builds the kext, `Tools/build.sh test IOMMU` runs the unit tests on the Mac. `Block.hpp` is the core, without any kernel header; `BroadcomBCM2712IOMMU.cpp` is the kext. `DecoderLayout.hpp` has the table's form. `Clock.hpp` and `Power.hpp`, the clock and the guard, are for BroadcomBCM2712HEVC as well.
+`Tools/build.sh IOMMU` builds the kext, `Tools/build.sh test IOMMU` runs the unit tests on the Mac. `Block.hpp` is the core, without any kernel header; `BroadcomBCM2712IOMMU.cpp` is the kext. `DecoderLayout.hpp` has the table's form. `Choice.hpp` finds out which chip this is, and whether a boot argument is set. `Clock.hpp` and `Power.hpp`, the clock and the guard, are for BroadcomBCM2712HEVC as well, as `Choice.hpp` is.
 
 ## Sources
 
 | What | From |
 |---|---|
 | The accesses, their order, and the answers | **Our recordings** of what Linux wrote to the block and read from it on a Raspberry Pi 5. Linux's driver was not read. There is no code of others here |
-| 9 values that the start writes, and 3 that it reads, in `RecordedValues.hpp` | The same recordings, taken over as they were. Nobody has explained to us what they mean. In two of them the table's place is added |
+| 9 values that the start writes, and 3 that it reads, in `RecordedValues.hpp` | The same recordings, taken over as they were. What they mean is not known. In two of them the table's place is added |
 | The table's form | Read in the memory of a Raspberry Pi 5 under Linux |
 | Place and size of the registers | The Pi 5's device tree, as its firmware hands it to a kernel, read as a description of the board |
 | The clock | The recordings, and the wiki of Raspberry Pi's firmware |

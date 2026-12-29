@@ -25,7 +25,7 @@
 //  byte of a break does not come. Both are counted.
 //
 //  From open on RTS is on, before open returns; the UART itself turns it off while its FIFO is too full. Hold is for a chip that looks at the line when it
-//  wakes: open, hold, wake the chip, let go. kIOReturnUnsupported: this UART does not let go of RTS, as seen at the start, or the driver is older than this call.
+//  wakes: open, hold, wake the chip, let go. kIOReturnUnsupported: this UART does not let go of RTS, as the examination at the start shows, or the driver does not know this call.
 //
 
 #ifndef UARTCalls_hpp

@@ -8,8 +8,8 @@
 //  When and how deeply the drive rests while it has nothing to do (NVMe's autonomous power state transitions, feature 0x0c). No kernel dependencies, for the unit tests.
 //
 //  A drive has power states. In some it does no work, and it says of each how long it takes to go in and to come back. A table, which the host may set, says for each state after how much
-//  rest the drive goes into which other. Without a table a drive may rest by its own firmware's will, and deeper: one that we tried then needs 96 ms for the first read after a second, and 1.6 ms with a
-//  table (under Linux, reads of the raw drive). Its maker has the table off, and Apple's driver sets none.
+//  rest the drive goes into which other. Without a table a drive may rest by its own firmware's will, and deeper: the first read after a second can then take 96 ms, where it takes
+//  1.6 ms with a table. A maker may leave the table off, and Apple's driver sets none.
 //
 //  So this makes one, out of the drive's own words: from each state to the next deeper one from which it comes back in time, one after the other. A drive that has no such state, or no table, is
 //  left as it is: "off" is no safe answer, it can be the slowest.

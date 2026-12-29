@@ -6,7 +6,7 @@
 //  SPDX-License-Identifier: Apache-2.0
 //
 //  Runs Link.hpp against a model of a link with its two ends, as the PCI Express specification describes them. The model shares no constant with the
-//  driver; keep it so. It has not been compared with a Pi.
+//  driver; keep it so. It cannot show how the link of a real Pi behaves.
 //
 
 #import <XCTest/XCTest.h>

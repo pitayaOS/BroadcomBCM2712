@@ -5,7 +5,7 @@
 
 Apple publishes no header for it. The names, order and size come from the vtable and the metaclass in the KDK's IONVMeFamily, so that our class
 gets Apple's vtable with our overrides in it. Run it again for another macOS; check-kext.py compares each build with Apple's.
-Needs ../Shared, or its path in $SHARED_TOOLS."""
+Needs ../Shared, which is not public, or its path in $SHARED_TOOLS."""
 import os
 import re
 import sys

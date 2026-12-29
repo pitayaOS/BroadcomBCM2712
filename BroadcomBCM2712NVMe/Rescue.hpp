@@ -9,10 +9,10 @@
 //
 //  Apple's driver looks every 25 s for a command whose time is over. If it finds one, it takes no more answers, and 4 s later the disk is gone until the next start.
 //  It does not ask whether the drive has answered. When a processor, or the whole machine, stands still for long enough, that look can come before the answers are
-//  taken: then the disk is lost although the drive has answered. That has happened.
+//  taken: then the disk is lost although the drive has answered.
 //
 //  So when a command's time is over, Apple's own handler first takes the answers that are there. If this command's is among them, all goes on. If not, the drive is
-//  given up as before, with one exception: right after a standstill it gets a little more time, as it may have stood still, too, or only the clock has jumped.
+//  given up as by Apple's driver alone, with one exception: right after a standstill it gets a little more time, as it may have stood still, too, or only the clock has jumped.
 //
 
 #ifndef Rescue_hpp

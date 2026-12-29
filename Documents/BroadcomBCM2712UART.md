@@ -8,22 +8,22 @@ It needs [BroadcomBCM2712GPIO](BroadcomBCM2712GPIO.md), which gives it the pins.
 
 ## What works
 
-| What | How it was tried |
+| What | State |
 |---|---|
-| Bluetooth on, 3,000,000 baud, C1 and D0 chip | On a Pi, both |
-| A Bluetooth keyboard, Low Energy and Classic | On a Pi with a D0 chip: 420 keys each, none lost, no overrun |
-| RTS held off while the Bluetooth chip wakes | On a Pi |
-| Much traffic, as with sound and files | Only in the simulator (QEMU), with simulated devices. On a Pi there was only light traffic so far |
-| Flow control in hardware | Measured at the pins of a Pi with a D0 chip, under Linux: both ways, at 115,200 and 3,000,000 baud, nothing lost. In macOS on a Pi it has not been put under load |
-| Every call and error, 1.4 MB there and back | In the simulator. Its UART has no automatic flow control. Those tests are not public yet |
-| Lost bytes, framing errors, breaks, an interrupt that never ends | Unit tests, against a model of the UART |
-| Rates other than 115,200 and 3,000,000 | Not tried on a Pi |
-| Sleep | Not there: the driver has no power management |
+| Bluetooth on, 3,000,000 baud, C1 and D0 chip | Works |
+| A Bluetooth keyboard, Low Energy and Classic | Works with a D0 chip. With a C1 chip experimental |
+| RTS held off while the Bluetooth chip wakes | Works |
+| Much traffic, as with sound and files | Experimental. Light traffic works |
+| Flow control in hardware | The UART has it: at the pins of a D0 chip, under Linux, it stops and starts the bytes both ways, at 115,200 and 3,000,000 baud. With this driver under load it is experimental |
+| Calls that the Bluetooth driver does not use, and wrong calls | Experimental |
+| What the driver does about lost bytes, framing errors, breaks, and an interrupt that never ends | Experimental |
+| Rates other than 115,200 and 3,000,000 | Experimental |
+| Sleep | Not supported yet: the driver has no power management |
 
 ## What you need
 
 - A kernel collection with this kext and BroadcomBCM2712GPIO.
-- Both nodes under `arm-io`: `DeviceTree/uarta.dtsi` and `DeviceTree/gpio.dtsi`, the second with the right `pin-layout`.
+- Both nodes under `arm-io`: `DeviceTree/uarta.dtsi` and `DeviceTree/gpio.dtsi`, the second with the right `pin-layout`. The tree in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) has both already: add them only to a tree that has none, never twice.
 - In `uarta`, `interrupt-parent` must be the phandle of the interrupt controller (GIC) in your tree.
 
 | Property of `uarta` | Meaning |
@@ -34,7 +34,7 @@ It needs [BroadcomBCM2712GPIO](BroadcomBCM2712GPIO.md), which gives it the pins.
 | `clock-frequency` | 96,000,000 |
 | `reg-shift`, `reg-io-width`, `emulated` | For a simulator only. Leave them out on a Pi |
 
-The boot argument `bcm2712-log=1` adds a line with the registers as the driver found them.
+No boot argument is needed; `bcm2712-log=1` is for the log and adds a line with the registers as the driver found them.
 
 **Look at the log after the first start.** "ready" is followed by what the driver measured. On a Pi that is FIFOs of 32 and 32 bytes, and a clock of about 96 MHz. "NOT STARTED" comes with the reason if the UART is not as wanted; with a wrong node another line from `BroadcomBCM2712UART:` says what is missing. `ioreg -rc BroadcomBCM2712UART` has the same as `Clock`, `ReceiveFIFO`, `SendFIFO`, `FlowControl` and `HoldRTS`, and `Rate` while the port is open.
 
@@ -56,7 +56,7 @@ For other kexts, through `callPlatformFunction()` on the service `BroadcomBCM271
 - Always 8 data bits, no parity, one stop bit, with RTS and CTS. A rate has to be right within 2 percent; 3,000,000 is exact, 115,200 is 0.2 percent off.
 - The callback says what has happened: bytes have come, there is room again, all is sent, bytes were lost, or the UART has failed. It runs on a thread and may call the driver, but not open or close.
 - Open, close and rate may sleep. Always pass `false` for `waitForFunction`.
-- **The Pi's Bluetooth chip wants RTS off while its power comes on.** With RTS on it answered a reset and then nothing else. So: open, hold, switch the power on, wait, let go. The power line is GPIO 29, through BroadcomBCM2712GPIO.
+- **The Pi's Bluetooth chip wants RTS off while its power comes on.** With RTS on it answers a reset and then nothing else. So: open, hold, switch the power on, wait, let go. The power line is GPIO 29, through BroadcomBCM2712GPIO.
 
 ## How it works
 

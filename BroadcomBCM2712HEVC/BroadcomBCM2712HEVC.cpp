@@ -44,6 +44,16 @@ const char *const kNumberNames[kNumbers] = {
     "strange answers", "pictures with an answer not as known", "helper asked again", "frames nobody read", "losses told", "helpers too old"
 };
 
+/// log-hevc=3: the lines before the first accesses get the time to leave by the serial port, so that the last one names the access that never came back. Without it a beginning takes some ms
+[[maybe_unused]] bool tellsSlowly()
+{
+#if PI_LOG_MAX > 1
+    return gPiLogLevel >= 3;
+#else
+    return false;
+#endif
+}
+
 uint64_t ticks(uint64_t nanoseconds)
 {
     uint64_t t;
@@ -122,7 +132,7 @@ public:
         if (!within(range, place)) return;
         if (!fWrote) {
             PiDetail("the first write to the decoder: %c+0x%x", range ? 'b' : 'a', place);
-            IOSleep(kLeaves);
+            if (tellsSlowly()) IOSleep(kLeaves);
             fWrote = true;
         }
         __builtin_arm_dsb(0xe);                     // what was written to memory before is there before the decoder hears of it
@@ -142,7 +152,7 @@ public:
     {
         if (++fSteps <= kToldSteps) {
             PiDetail("step %u is started next", fSteps);
-            IOSleep(kLeaves);
+            if (tellsSlowly()) IOSleep(kLeaves);
         }
         fEnded.arm();
         fNub->enableInterrupt(0);
@@ -155,7 +165,7 @@ public:
         if (!ended) {
             PiError("step %u: NO INTERRUPT in %u ms", fSteps, milliseconds);
             if (fTouches) {                         // had the decoder ended, and only its interrupt did not come? Read as after every step (0x45, 0x54); nothing is written any more
-                IOSleep(kLeaves);
+                if (tellsSlowly()) IOSleep(kLeaves);
                 PiError("step %u: b+0x0 is 0x%x", fSteps, fRanges[1][0]);
             }
         }
@@ -226,12 +236,16 @@ void BroadcomBCM2712HEVCDriver::answered(const BroadcomBCM2712HEVC::Answers &ans
 bool BroadcomBCM2712HEVCDriver::enter() { return !fSupply || fSupply->power.enter(); }
 void BroadcomBCM2712HEVCDriver::leave()
 {
-    if (fSupply && !fSupply->power.leave()) PiError("THE WATCHDOG COULD NOT BE TAKEN BACK: this Pi will start anew");
+    if (fSupply && !fSupply->power.leave()) {
+        fEnds = true;
+        PiError("THE WATCHDOG COULD NOT BE TAKEN BACK: this Pi will start anew");
+    }
 }
 
 /// `come` is called once a service of this class is there, now or later. Nothing waits here
 bool BroadcomBCM2712HEVCDriver::wait(const char *service, IONotifier *&notifier, void (*come)(BroadcomBCM2712HEVCDriver *, IOService *))
 {
+    PiBasic("waits for %s", service);
     OSDictionary *matching = serviceMatching(service);
     if (matching) notifier = addMatchingNotification(gIOFirstMatchNotification, matching, [](void *me, void *what, IOService *found, IONotifier *) {
         reinterpret_cast<void (*)(BroadcomBCM2712HEVCDriver *, IOService *)>(what)(static_cast<BroadcomBCM2712HEVCDriver *>(me), found);
@@ -246,13 +260,16 @@ bool BroadcomBCM2712HEVCDriver::wait(const char *service, IONotifier *&notifier,
 bool BroadcomBCM2712HEVCDriver::start(IOService *provider)
 {
     PiLogStart();
-    char machine[16] = "";
-    PE_parse_boot_argn("hevc", machine, sizeof(machine));
-    // Nothing without the boot argument, and nothing on a machine whose tree says that it has no such hardware; but `map`, which touches nothing, is there for it
-    if (strcmp(machine, "map") != 0 && ((strcmp(machine, "look") != 0 && strcmp(machine, "decoder") != 0) || provider->getProperty("no-hardware"))) return false;
+    using BCM2712Choice::Choice;
+    fChoice = BCM2712Choice::choose("hevc", provider);
+    if (fChoice == Choice::off) return false;
     ChipRegisters registers;                        // mapped, and not touched
     if (!registers.map(provider)) {
         PiBasic("this node is not the decoder's: left alone");
+        return false;
+    }
+    if (fChoice != Choice::work && fChoice != Choice::look && fChoice != Choice::map) {
+        BCM2712_LEFT_ALONE(provider, fChoice);
         return false;
     }
     if (!IOService::start(provider)) return false;
@@ -269,10 +286,8 @@ void BroadcomBCM2712HEVCDriver::guarded(IOService *guard)
     if (guard) guard->retain();                     // given back in free()
     fSupply->guard.service = guard;
     fSupply->guard.holder = this;
-    char machine[16] = "";
-    PE_parse_boot_argn("hevc", machine, sizeof(machine));
-    if (strcmp(machine, "map") == 0) return mapped();
-    if (strcmp(machine, "look") == 0) {             // two reads that Linux was recorded to make when it starts, in its order, and no write
+    if (fChoice == BCM2712Choice::Choice::map) return mapped();
+    if (fChoice == BCM2712Choice::Choice::look) {   // two reads that Linux was recorded to make when it starts, in its order, and no write
         ChipRegisters registers;
         if (!registers.map(getProvider())) return PiError("the decoder's registers could not be mapped");
         if (!clock()) return;
@@ -322,34 +337,141 @@ void BroadcomBCM2712HEVCDriver::mapped()
 void BroadcomBCM2712HEVCDriver::found(IOService *iommu)
 {
     if (!OSCompareAndSwap(0, 1, &fFound)) return;
-    if (!clock()) return;
-    if (!enter()) return PiError("no guard: the decoder is left alone");
-    ChipRegisters *const registers = new ChipRegisters;
-    const bool good = registers && registers->map(getProvider()) && registers->listen(this);
-    if (good) fMachine = new HardwareMachine(registers, iommu);
-    if (!fMachine) delete registers;
-    const bool ready = fMachine && fMachine->begin() && (fCore = new Core(*fMachine)) && fCore->begin();
-    leave();                                        // before go(), whose thread sets it for itself
-    if (!ready || !go()) PiError("no memory, no interrupt, or an IOMMU block that does not answer: the decoder is left alone");
+    iommu->retain();                                // given back in free()
+    fIOMMU = iommu;
+    if (!go()) PiError("no memory: the decoder is left alone");
 }
 
-/// From here on the driver works, if this says so. If not, nobody can open it, and what was made goes with the driver
+// MARK: - The first touch
+
+/// The helper has asked for it, so macOS is up, and a note lies on the disk that the next start will find if this one ends here (HEVCHelper/Note.swift). This runs in the helper's thread. Nobody
+/// else has the machine, the core or the answer's copy before kWireWorks
+void BroadcomBCM2712HEVCDriver::begin(uint64_t length, uint64_t sum)
+{
+    const uint64_t began = mach_absolute_time();
+    const char *const why = begins(length, sum);
+    uint64_t took;
+    absolutetime_to_nanoseconds(mach_absolute_time() - began, &took);
+    if (why) {
+        PiError("%s: the decoder is left alone until macOS's next start, and films are decoded by the processor", why);
+        setProperty("left alone", why);
+    } else {
+        removeProperty("left alone");
+        PiBasic("the decoder works: its first picture is right, after %llu ms", took / 1000000);
+    }
+    __atomic_store_n(&fBegun, UInt32(why ? kWireFailed : kWireWorks), __ATOMIC_RELEASE);
+}
+
+/// nullptr, or what went wrong
+const char *BroadcomBCM2712HEVCDriver::begins(uint64_t length, uint64_t sum)
+{
+    const char *why = machine();
+    if (why) return why;
+    if (fSupply && !fSupply->power.fast(true)) {
+        clockSaid();
+        return "the decoder's clock did not come to its rate";
+    }
+    if (!enter()) {
+        if (fSupply) fSupply->power.fast(false);
+        return "no guard";
+    }
+    why = trial(length, sum);
+    leave();
+    if (fSupply) fSupply->power.fast(false);
+    return why;
+}
+
+/// The memory unit's block, the clock, the registers and the core
+const char *BroadcomBCM2712HEVCDriver::machine()
+{
+    if (fMachine) {                                 // only in a build for our own tests, which has one from the start
+        if (!fMachine->begin()) return "no memory";
+    } else {
+        if (!fIOMMU || fIOMMU->callPlatformFunction(kBroadcomBCM2712IOMMUBegin, false, nullptr, nullptr, nullptr, nullptr) != kIOReturnSuccess) return "the decoder's memory unit did not start";
+        if (!clock()) return "the decoder's clock is not known to be on";
+        if (!enter()) return "no guard";
+        ChipRegisters *const registers = new ChipRegisters;
+        const bool good = registers && registers->map(getProvider()) && registers->listen(this);
+        if (good) fMachine = new HardwareMachine(registers, fIOMMU);
+        if (!fMachine) delete registers;
+        const bool ready = fMachine && fMachine->begin() && (fCore = new Core(*fMachine)) && fCore->begin();
+        leave();
+        return ready ? nullptr : "no memory, no interrupt, or a memory unit that does not answer";
+    }
+    fCore = new Core(*fMachine);
+    return fCore && fCore->begin() ? nullptr : "no memory";
+}
+
+/// One picture that the helper brings (HEVCHelper/FirstPicture.swift): it has to come out as it is known, sample by sample. With the guard set
+const char *BroadcomBCM2712HEVCDriver::trial(uint64_t length, uint64_t sum)
+{
+    const WireTrial head = *reinterpret_cast<const WireTrial *>(fAnswer);
+    const uint64_t numbers = sizeof(head), data = numbers + 4ull * head.pictureWords;
+    if (length < sizeof(head) || length > uint64_t(kWireAnswerBytes) || head.magic != kWireMagic || head.zero || head.pictureWords > uint32_t(kWireMostPicture) || head.dataBytes > uint32_t(kWireMostTrial)
+        || length != ((data + head.dataBytes + 3) & ~3ull)) return "the first picture is not as it has to be";
+    if (!room(head.dataBytes)) return "no memory";
+    bcopy(reinterpret_cast<const uint8_t *>(fAnswer) + data, fData.bytes, head.dataBytes);
+    BroadcomBCM2712HEVC::Film film;
+    BroadcomBCM2712HEVC::Decoded picture;
+    const Outcome outcome = fCore->decode(film, fAnswer + numbers / 4, head.pictureWords, fData.address, head.dataBytes, picture);
+    const char *why = nullptr;
+    if (outcome != Outcome::decoded) {
+        const BroadcomBCM2712HEVC::Answers &said = fCore->answers();
+        PiError("the first picture, outcome %u: after step 1 0x%x, pairs %u, a+0x74 %u, a+0x70 %u, a+0x38 0x%x, after step 2 0x%x%s%s", uint32_t(outcome), said.one, said.pairs, said.read74, said.read70, said.read38,
+                said.two, fMachine->fault() ? ": " : "", fMachine->fault() ? fMachine->fault() : "");
+        why = "the decoder did not make its first picture";
+    } else {
+        const uint32_t wide = picture.shape.width, tall = picture.shape.height;
+        const bool fits = !picture.shape.deep && wide && tall && wide <= kWireTrialSide && tall <= kWireTrialSide && wide % 2 == 0 && tall % 2 == 0;
+        const uint64_t bytes = fits ? uint64_t(wide) * tall * 3 / 2 : 0;
+        uint8_t *const rows = bytes ? static_cast<uint8_t *>(IOMallocData(bytes)) : nullptr;
+        const BroadcomBCM2712HEVC::Strips luma = { wide, tall, false }, colour = { wide, tall / 2, false };
+        if (!rows) {
+            why = fits ? "no memory" : "the first picture is not as it has to be";
+        } else if (!luma.out(picture.luma->bytes, picture.luma->length, rows, uint64_t(wide) * tall, wide)
+                   || !colour.out(picture.chroma->bytes, picture.chroma->length, rows + uint64_t(wide) * tall, uint64_t(wide) * tall / 2, wide)) {
+            why = "the first picture is not as it has to be";
+        } else {
+            const uint64_t is = wireSum(kWireSumBegins, rows, bytes);
+            if (is != sum) {
+                PiError("the first picture comes to 0x%llx and not to 0x%llx", is, sum);
+                why = "THE DECODER'S FIRST PICTURE IS WRONG";
+            }
+        }
+        if (rows) IOFreeData(rows, bytes);
+    }
+    if (!fCore->stuck()) fCore->close(film);        // of one that is stuck the memory stays, as nobody knows whether it still writes there
+    return why;
+}
+
+/// The helper does not begin
+void BroadcomBCM2712HEVCDriver::leaveAlone(uint64_t reason)
+{
+    static const char *const kWhy[kWireReasons] = {
+        "THE LAST START ENDED WHILE THE DECODER BEGAN: it is left alone in this one, and the next one tries it once more",
+        "TWO STARTS ENDED WHILE THE DECODER BEGAN: it stays off until the driver is installed anew, or switched on with its install.sh",
+        "the helper could not write its note to the disk, without which the decoder is not touched",
+        "the helper could not read its own first picture"
+    };
+    if (reason < 1 || reason > uint32_t(kWireReasons) || fBegun != kWireNotBegun) return;
+    PiError("%s. Films are decoded by the processor", kWhy[reason - 1]);
+    setProperty("left alone", kWhy[reason - 1]);
+}
+
+/// From here on programs and the helper may come, if this says so. If not, nobody can open the driver, and what was made goes with it
 bool BroadcomBCM2712HEVCDriver::go()
 {
     uint32_t limit = 250, patience = 600;
     PE_parse_boot_argn("hevchelp", &limit, sizeof(limit));
     PE_parse_boot_argn("hevcwait", &patience, sizeof(patience));
     PE_parse_boot_argn("hevcsay", &fSay, sizeof(fSay));
-    if (!fMachine || (!fCore && !fMachine->begin())) return false;
     fHelperLimit = ticks((limit < 10 ? 10 : limit > 60000 ? 60000 : limit) * 1000000ull);
     fPatience = ticks((patience > 60000 ? 60000 : patience) * 1000000ull);
     fLock = IOLockAlloc();
     fTalkLock = IOLockAlloc();
     fJobs = static_cast<Job *>(IOMallocZero(kJobs * sizeof(Job)));
     fAnswer = static_cast<int32_t *>(IOMallocData(kWireAnswerBytes));
-    const bool begun = fCore != nullptr;            // found() has begun it, with the guard set
-    if (!begun) fCore = new Core(*fMachine);
-    if (!fLock || !fTalkLock || !fJobs || !fAnswer || !fCore || (!begun && !fCore->begin())) return false;
+    if (!fLock || !fTalkLock || !fJobs || !fAnswer) return false;
     // stop() ends both, the copies' last: the other one still waits for it when it ends the films
     fCopyRunning = true;
     if (kernel_thread_start([](void *me, wait_result_t) { static_cast<BroadcomBCM2712HEVCDriver *>(me)->copies(); }, this, &fCopyThread) != KERN_SUCCESS) {
@@ -370,7 +492,7 @@ bool BroadcomBCM2712HEVCDriver::go()
         OSSafeReleaseNULL(fVideo);
         return false;
     }
-    PiBasic("decoder: %s; the helper has %u ms", fMachine->name(), limit);
+    PiBasic("waits for the helper, and touches nothing before; it has %u ms for an answer", limit);
     registerService();
     return true;
 }
@@ -412,6 +534,7 @@ void BroadcomBCM2712HEVCDriver::free()
     }
     if (fSupply) OSSafeReleaseNULL(fSupply->guard.service);
     delete fSupply;
+    OSSafeReleaseNULL(fIOMMU);
     OSSafeReleaseNULL(fVideo);
     if (fJobs) IOFree(fJobs, kJobs * sizeof(Job));
     if (fAnswer) IOFreeData(fAnswer, kWireAnswerBytes);
@@ -464,6 +587,7 @@ bool BroadcomBCM2712HEVCDriver::serializeProperties(OSSerialize *serialize) cons
         put("bytes of frames that wait", uint64_t(fHeldBytes));
         put("bytes of frames in pieces", uint64_t(fGathered));
         put("stuck", fStuck);
+        put("begun", fBegun);                       // 2: works; 0: not yet, or left alone; 3: went wrong (Wire.h)
         put("surfaces kept", uint64_t(fReadyCount));
         put("bytes of surfaces kept", uint64_t(fReadyBytes));
         put("clock in Hz", fSupply ? fSupply->power.hertz() : 0);
@@ -471,7 +595,7 @@ bool BroadcomBCM2712HEVCDriver::serializeProperties(OSSerialize *serialize) cons
         put("helper's version", __atomic_load_n(&fToldVersion, __ATOMIC_RELAXED));      // of the newest that worked; 0: none yet
         // What a picture costs: the decoder's two steps, and the way out of its strips into the program's surface
         StepTimes times = {};
-        if (fMachine) fMachine->times(times);
+        if (works()) fMachine->times(times);
         auto time = [&put](const char *const (&names)[3], uint64_t count, uint64_t all, uint64_t longest) {
             uint64_t whole, most;
             absolutetime_to_nanoseconds(all, &whole);
@@ -485,7 +609,7 @@ bool BroadcomBCM2712HEVCDriver::serializeProperties(OSSerialize *serialize) cons
         time({ "copies", "copies, us in all", "copies, us the longest" }, fCopies, fCopyTicks, fCopyLongest);
         time({ "waits for a copy", "waits for a copy, us in all", "waits for a copy, us the longest" }, fSettles, fSettleTicks, fSettleLongest);
         time({ "copies of samples", "copies of samples, us in all", "copies of samples, us the longest" }, fSamples, fSampleTicks, fSampleLongest);
-        if (OSString *name = OSString::withCString(fMachine ? fMachine->name() : "none")) {
+        if (OSString *name = OSString::withCString(works() ? fMachine->name() : "none")) {
             all->setObject("machine", name);
             name->release();
         }
@@ -631,7 +755,7 @@ void BroadcomBCM2712HEVCDriver::work()
         forget(job);
         if (job.client) job.client->release();
         // Without memory for the decoder every frame would fail. So no further film is taken, and macOS decodes them
-        if (!fStuck && fMachine->silent()) {
+        if (!fStuck && works() && fMachine->silent()) {
             fStuck = true;
             add(kStuck);
             PiError("THE DECODER IS NOT USED AGAIN: its IOMMU does not answer any more");
@@ -656,7 +780,7 @@ void BroadcomBCM2712HEVCDriver::work()
 /// A film's start: the helper reads its record and says whether it is ours, and how large. The program's connection has the answer from here.
 void BroadcomBCM2712HEVCDriver::runStart(Job &job)
 {
-    Stream *stream = nullptr;
+    Stream *stream = nullptr;                       // before the decoder has begun there is none, and the film is macOS's own decoder's
     if (!job.client->starting(job.uuid, job.ours)) {   // its session has gone, or was refused as its time was over: nobody waits for it
         add(kStartsRefused);
         IOLockLock(fLock);
@@ -664,7 +788,7 @@ void BroadcomBCM2712HEVCDriver::runStart(Job &job)
         IOLockUnlock(fLock);
         return;
     }
-    if (!fStuck) {
+    if (!fStuck && works()) {
         const uint32_t number = ++fNextFilm;
         const Asked asked = ask({ kWireMagic, kWireStart, number, 0, 0, 0, job.length, 0 }, nullptr, job.bytes + job.at, fHelperLimit);
         if (asked.good && asked.outcome == kWireStarted && asked.numberCount == kWireStartWords && asked.stateWords) {
@@ -1156,7 +1280,8 @@ BroadcomBCM2712HEVCDriver::Asked BroadcomBCM2712HEVCDriver::ask(WireRequest requ
     while (fTalk.isOpen() && woken != THREAD_TIMED_OUT) woken = IOLockSleepDeadline(fTalkLock, &fTalk, deadline, THREAD_UNINT);
     if (fTalk.isOpen()) {
         // It may still be starting, and has not come to its first call: then its memory is free, and it can stay
-        const bool starts = fTalk.isWaitingToBeTaken() && mach_absolute_time() - fHelper->fSince < fHelperLimit;
+        // It has its connection long before that call, as the decoder begins in between, and its note goes to the disk
+        const bool starts = fTalk.isWaitingToBeTaken() && mach_absolute_time() - fHelper->fSince < (fHelper->fCame ? fHelperLimit : ticks(20000000000));
         asked.held = !fTalk.isWaitingToBeTaken();
         fTalk.giveUp();
         add(kHelperLate);
@@ -1274,11 +1399,33 @@ IOReturn BroadcomBCM2712HEVCHelper::clientMemoryForType(UInt32 type, IOOptionBit
 
 IOReturn BroadcomBCM2712HEVCHelper::externalMethod(uint32_t selector, IOExternalMethodArguments *arguments, IOExternalMethodDispatch *, OSObject *, void *)
 {
+    static const IOExternalMethodDispatch kAll[] = {
+        { [](OSObject *me, void *, IOExternalMethodArguments *a) { return static_cast<BroadcomBCM2712HEVCHelper *>(me)->next(a); }, 2, 0, 2, 0 },
+        { [](OSObject *me, void *, IOExternalMethodArguments *a) { return static_cast<BroadcomBCM2712HEVCHelper *>(me)->begin(a); }, 2, 0, 2, 0 },
+        { [](OSObject *me, void *, IOExternalMethodArguments *a) { static_cast<BroadcomBCM2712HEVCHelper *>(me)->fDriver->leaveAlone(a->scalarInput[0]); return kIOReturnSuccess; }, 1, 0, 0, 0 },
+    };
     // An asynchronous call would leave us a right to its port
-    if (selector != kWireNext || arguments->asyncWakePort != MACH_PORT_NULL) return kIOReturnBadArgument;
+    if (selector >= sizeof(kAll) / sizeof(kAll[0]) || arguments->asyncWakePort != MACH_PORT_NULL) return kIOReturnBadArgument;
     if (current_task() != fTask) return kIOReturnNotPermitted;
-    IOExternalMethodDispatch method = { [](OSObject *me, void *, IOExternalMethodArguments *a) { return static_cast<BroadcomBCM2712HEVCHelper *>(me)->next(a); }, 2, 0, 2, 0 };
+    IOExternalMethodDispatch method = kAll[selector];
     return IOUserClient::externalMethod(selector, arguments, &method, this, nullptr);
+}
+
+/// kWireBegin. The process has given up nothing yet, and comes with nothing but what was built into it: no film's bytes. Afterwards it is root no more
+IOReturn BroadcomBCM2712HEVCHelper::begin(IOExternalMethodArguments *arguments)
+{
+    const uint64_t length = arguments->scalarInput[0];
+    if (length > uint64_t(kWireAnswerBytes) || length % 4 != 0) return kIOReturnBadArgument;
+    // The first of a helper's calls: whatever it asks later is no other helper's question
+    if (OSCompareAndSwap(0, 1, &fAskedBefore)) fEarlier = uint32_t(OSIncrementAtomic(&fDriver->fAsked));
+    arguments->scalarOutput[1] = fEarlier;
+    // Whoever comes to it first has the answer's copy to itself; the process may have more threads than one
+    if (length && OSCompareAndSwap(kWireNotBegun, kWireBegins, &fDriver->fBegun)) {
+        Shared::fetch(fDriver->fAnswer, fAnswers->getBytesNoCopy(), length);
+        fDriver->begin(length, arguments->scalarInput[1]);
+    }
+    arguments->scalarOutput[0] = fDriver->fBegun;
+    return fDriver->fEnds ? kIOReturnNotResponding : kIOReturnSuccess;      // then the note stays as it is, for the next start
 }
 
 /// The helper: here is my answer, what is next? Its answer is copied here, and only the copy is looked at: the process can change its own at any time.
@@ -1291,6 +1438,7 @@ IOReturn BroadcomBCM2712HEVCHelper::next(IOExternalMethodArguments *arguments)
     Talk &talk = fDriver->fTalk;
     IOLockLock(lock);
     IOReturn result = fClosed ? kIOReturnNotOpen : kIOReturnSuccess;
+    if (!fCame) fCame = true, fSince = mach_absolute_time();
     if (!fClosed) {
         switch (talk.called(this, answered)) {
             case Talk::Call::check: {
@@ -1347,7 +1495,7 @@ bool BroadcomBCM2712HEVCTest::start(IOService *provider)
 {
     BroadcomBCM2712HEVCDriver *const driver = OSDynamicCast(BroadcomBCM2712HEVCDriver, provider);
     uint64_t state[kTestStateCount];
-    if (!driver || driver->fMachine->test(kTestState, nullptr, state) != kIOReturnSuccess || !IOUserClient::start(provider)) return false;
+    if (!driver || !driver->works() || driver->fMachine->test(kTestState, nullptr, state) != kIOReturnSuccess || !IOUserClient::start(provider)) return false;
     fDriver = driver;
     return true;
 }

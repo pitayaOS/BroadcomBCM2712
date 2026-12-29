@@ -1,0 +1,22 @@
+// Copyright 2026 Alex Garcia
+// SPDX-License-Identifier: Apache-2.0
+        // The screen at the HDMI ports, for BroadcomBCM2712Display.kext. Directly under arm-io, and only once: raspberrypi/bcm2712.dtsi of github.com/pitayaOS/DeviceTrees has this node already.
+        // It has no addresses. Where the firmware's picture is the driver learns from boot_args (Video), which your loader fills in; the registers of the ports it knows itself.
+        // The same for a C1 and a D0 chip. The driver also needs the node `firmware`, and for monitors that come and go `wdt` (wdt.dtsi). Documents/BroadcomBCM2712Display.md says more.
+        screen {
+            name = "screen";
+            device_type = "display-subsystem";          // macOS counts the nodes with this type before it looks for a display. Without it there is none
+            compatible = "simple-framebuffer";
+        };
+
+    // A second node, with which macOS's pictures are shown without a copy. Only for a Pi with a D0 chip (never a C1), and then not here but AT THE ROOT of the tree, as `chosen` is. macOS puts the pictures of one display into this memory.
+    // `reg`: the physical address, low half first, then the length: three cells. PUT IN what fits your board:
+    //   - with planckBoot only the length counts: 64 MiB or more and a multiple of 16 KiB. It fills in the address, keeps this memory out of the kernel's, and takes the node out on a C0 or C1 chip
+    //   - with another loader: whole pages of 16 KiB, inside dram-base and dram-size of `chosen`, and out of the memory that boot_args gives the kernel (memSize). THE LOADER HAS TO SEE TO THAT, or two sides write to the same
+    //     memory: DO NOT ADD THIS NODE WITH A LOADER THAT DOES NOT
+    // What stands here is for planckBoot. The last 256 MiB of a board with 8 GiB are <0xf0000000 0x1 0x10000000>. Other places and other sizes of memory are experimental. With the firmware's picture, or with bcm2712-display-straight=0, the node only costs: every picture is then copied out of memory that is slow to read.
+    //
+    // vram {
+    //     name = "vram";
+    //     reg = <0x0 0x0 0x10000000>;                  // 256 MiB
+    // };

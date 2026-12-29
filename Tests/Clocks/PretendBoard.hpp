@@ -8,12 +8,11 @@
 //  A Raspberry Pi 5's firmware as far as its clocks go: for the unit tests, in a pretended time.
 //
 //  From the documentation: the rates; the turbo of the first 60 s, which ends earlier if a system sets a rate; what the tags mean; that a set rate may be limited and the answer says to what; that
-//  low voltage slows ARM and the GPU, and heat between 80 and 85 C only ARM. From a Pi under macOS: 2400 and 910 MHz at first, 1500 and 500 later, and that a measurement has odd
-//  Hz: 30464, 16128 and 19456 for ARM, 7424, 7584 and 4288 for core.
-//  From another (the raw words of five answers under Linux, 0x00030047 for both clocks, 0x00030002, 0x00030004, 0x00030007): an answer repeats the clock's number, except a measurement's,
+//  low voltage slows ARM and the GPU, and heat between 80 and 85 C only ARM. From a Pi's answers: 2400 and 910 MHz at first, 1500 and 500 later; a measurement has odd
+//  Hz, such as 30464, 16128 and 19456 for ARM, 7424, 7584 and 4288 for core; and, for 0x00030047, 0x00030002, 0x00030004 and 0x00030007, an answer repeats the clock's number, except a measurement's,
 //  which has 0 there.
 //
-//  Assumed, and so each with a switch: that the core clock follows ARM's (coreFollows; on a Pi it did), that a new rate is there at once (late), that the turbo's end leaves a rate
+//  Assumed, and so each with a switch: that the core clock follows ARM's (coreFollows; on a Pi it does), that a new rate is there at once (late), that the turbo's end leaves a rate
 //  alone that was set before (endTakesBack), whether it is named (namesTurbosEnd), which bit slows which clock (slowsArm, slowsCore), and all that takes a rate back without a word.
 //
 

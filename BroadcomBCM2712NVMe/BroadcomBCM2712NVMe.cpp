@@ -68,6 +68,16 @@ BroadcomBCM2712NVMeBuffer *BroadcomBCM2712NVMeBuffer::create(unsigned int size, 
 
 OSDefineMetaClassAndStructors(BroadcomBCM2712NVMe, IONVMeController)
 
+/// For macOS's installer, and nobody else reads it (libramrod of 26.5, ramrod_wait_for_internal_media): it looks for the first service that says `AppleNANDStatus`, every 3 s and for ever. "Ready" lets it go on to the mark
+/// of BroadcomBCM2712NVMeInternal; "Error" ends it, with the text of the second key. Apple's own drivers say the same on a Mac. So it is said when the drive has really come up, and taken back when it is given up
+static void tellInstaller(IOService *service, const char *trouble)
+{
+    service->setProperty("AppleNANDStatus", trouble == nullptr ? "Ready" : "Error");
+    if (trouble != nullptr) {
+        service->setProperty("AppleNANDFailureData", trouble);
+    }
+}
+
 bool BroadcomBCM2712NVMe::start(IOService *provider)
 {
     _ledger = IONewZero(NVMe::Ledger<kCommands>, 1);
@@ -88,6 +98,7 @@ bool BroadcomBCM2712NVMe::start(IOService *provider)
     const bool ok = IONVMeController::start(provider);
     if (ok) {
         log("started: queues and %u lists of pages are not cached, data is cleaned and flushed", _lists);
+        tellInstaller(this, nullptr);
         publishCounts();
         publishAges();
         _drive = OSDynamicCast(IOPCIDevice, provider);
@@ -442,6 +453,7 @@ uint64_t BroadcomBCM2712NVMe::SetFatalState(bool fatal)
     _gaveUp = true;
     if (fatal) {
         keepOut();
+        tellInstaller(this, "the drive does not answer any more, and was given up");
     }
     return IONVMeController::SetFatalState(fatal);
 }
@@ -454,7 +466,7 @@ IOPCIDevice *BroadcomBCM2712NVMe::portAbove(IOService *drive)
 
 /// The drive is given up: right after this Apple's driver ends all commands with an error and gives their memory back, and clears the lists of their pages, but it never stops the drive, which still has them in its queue. One
 /// that goes on after a minute would read and write memory that is somebody else's by then: write what lies there onto its old blocks, or a page's list of zeros' worth to address 0. On a Mac the translator stands before that,
-/// and here is none. So the drive loses its right to touch memory first. What it had sent before arrives before the answer to the second question. Its registers can still be read. No version up to 1.0.0d13 did this
+/// and here is none. So the drive loses its right to touch memory first. What it had sent before arrives before the answer to the second question. Its registers can still be read
 void BroadcomBCM2712NVMe::keepOut()
 {
     IOPCIDevice *const drive = OSDynamicCast(IOPCIDevice, getProvider());
@@ -1011,6 +1023,7 @@ bool BroadcomBCM2712NVMeRefused::start(IOService *provider)
         log("IOService's start() has said no");
     }
     log("THE DRIVE AT %s IS NOT USED: this driver has refused it, and Apple's would damage its data on this computer. The lines before say why", provider->getName());
+    tellInstaller(this, "BroadcomBCM2712NVMe has refused this drive; the kernel's log says why");
     return true;
 }
 

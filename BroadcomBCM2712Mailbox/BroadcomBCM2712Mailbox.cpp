@@ -49,6 +49,13 @@ uint64_t BroadcomBCM2712Mailbox::Firmware::microseconds()
     return ns / NSEC_PER_USEC;
 }
 
+/// The rights of the program that makes the call, as they are now: a call runs on the caller's own thread, so the current task is the caller's, and what it was when it opened the connection does not matter. The kernel compares the
+/// effective user of the whole process with 0; that a thread of root's has taken on another user for itself does not count
+bool BroadcomBCM2712Mailbox::Firmware::callerIsRoot()
+{
+    return IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) == kIOReturnSuccess;
+}
+
 /// The kernel's deadlines are on a clock that stands still while the machine sleeps, ours goes on: so what is left is what counts
 bool BroadcomBCM2712Mailbox::Firmware::wait(Lock &lock, const void *event, uint64_t until)
 {
@@ -100,7 +107,8 @@ bool BroadcomBCM2712Mailbox::start(IOService *provider)
     uint32_t length = 0;
     int32_t code = 0;
     uint64_t age = 0;
-    const Outcome outcome = _answers->read(kMailboxFirmwareVersion, version, sizeof(version) - 1, length, code, age);
+    uint32_t flags = 0;                                         // a version that is cut is no reason to stay away
+    const Outcome outcome = _answers->readWhole(kMailboxFirmwareVersion, version, sizeof(version) - 1, length, code, age, flags);
     if (outcome != Outcome::good) {
         LOG("the firmware %s: not started", outcome == Outcome::timeout ? "does not answer" : "answers no texts");
         stop(provider);
@@ -142,18 +150,31 @@ IOReturn BroadcomBCM2712Mailbox::newUserClient(task_t task, void *security, UInt
     return type == 0 ? super::newUserClient(task, security, type, properties, handler) : kIOReturnUnsupported;
 }
 
-IOReturn BroadcomBCM2712Mailbox::read(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age)
+static IOReturn resultOf(Outcome outcome)
 {
-    if (isInactive()) {
-        return kIOReturnNotReady;
-    }
-    switch (_answers->read(request, text, room, length, code, age)) {
+    switch (outcome) {
     case Outcome::good: return kIOReturnSuccess;
     case Outcome::badArgument: return kIOReturnBadArgument;
     case Outcome::noSpace: return kIOReturnNoSpace;
     case Outcome::unsupported: return kIOReturnUnsupported;
     case Outcome::timeout: return kIOReturnTimeout;
+    case Outcome::notPrivileged: return kIOReturnNotPrivileged;
     }
+}
+
+IOReturn BroadcomBCM2712Mailbox::read(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age)
+{
+    return isInactive() ? kIOReturnNotReady : resultOf(_answers->read(request, text, room, length, code, age));
+}
+
+IOReturn BroadcomBCM2712Mailbox::readWhole(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags)
+{
+    return isInactive() ? kIOReturnNotReady : resultOf(_answers->readWhole(request, text, room, length, code, age, flags));
+}
+
+IOReturn BroadcomBCM2712Mailbox::readOpen(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags)
+{
+    return isInactive() ? kIOReturnNotReady : resultOf(_answers->readOpen(request, text, room, length, code, age, flags));
 }
 
 // MARK: - The user client
@@ -168,7 +189,7 @@ bool BroadcomBCM2712MailboxUserClient::start(IOService *provider)
     if (!_mailbox || !super::start(provider)) {
         return false;
     }
-    // Any app may. IOKit lets calls run side by side, and lets the client go only when none runs any more
+    // Any app may open it; what is for root alone is looked at with each call. IOKit lets calls run side by side, and lets the client go only when none runs any more
     setProperty(kIOUserClientEntitlementsKey, kOSBooleanFalse);
     setProperty(kIOUserClientDefaultLockingKey, kOSBooleanTrue);
     setProperty(kIOUserClientDefaultLockingSetPropertiesKey, kOSBooleanFalse);  // it takes none, and with the lock another process could hold up this one's calls
@@ -190,6 +211,8 @@ IOReturn BroadcomBCM2712MailboxUserClient::externalMethod(uint32_t selector, IOE
         { interface, 0, 0, 2, 0 },
         { read, 1, 0, 2, kIOUCVariableStructureSize },
         { board, 0, 0, 2, 0 },
+        { readWhole, 1, 0, 3, kIOUCVariableStructureSize },
+        { readOpen, 1, 0, 3, kIOUCVariableStructureSize },
     };
     static_assert(sizeof(calls) / sizeof(calls[0]) == kMailboxSelectors);
     if (selector >= kMailboxSelectors) {
@@ -223,6 +246,45 @@ IOReturn BroadcomBCM2712MailboxUserClient::read(OSObject *target, void *, IOExte
         arguments->structureOutputSize = length;
         arguments->scalarOutput[0] = static_cast<uint32_t>(code);
         arguments->scalarOutput[1] = age;
+    }
+    return result;
+}
+
+IOReturn BroadcomBCM2712MailboxUserClient::readWhole(OSObject *target, void *, IOExternalMethodArguments *arguments)
+{
+    if (arguments->structureOutputDescriptor != nullptr) {      // as above
+        return kIOReturnBadArgument;
+    }
+    uint32_t length = 0, flags = 0;
+    int32_t code = 0;
+    uint64_t age = 0;
+    const IOReturn result = static_cast<BroadcomBCM2712MailboxUserClient *>(target)->_mailbox->readWhole(arguments->scalarInput[0],
+        static_cast<char *>(arguments->structureOutput), arguments->structureOutputSize, length, code, age, flags);
+    if (result == kIOReturnSuccess) {
+        arguments->structureOutputSize = length;
+        arguments->scalarOutput[0] = static_cast<uint32_t>(code);
+        arguments->scalarOutput[1] = age;
+        arguments->scalarOutput[2] = flags;
+    }
+    return result;
+}
+
+/// The text goes from the driver's message into IOKit's reply, and nowhere else
+IOReturn BroadcomBCM2712MailboxUserClient::readOpen(OSObject *target, void *, IOExternalMethodArguments *arguments)
+{
+    if (arguments->structureOutputDescriptor != nullptr) {      // as above
+        return kIOReturnBadArgument;
+    }
+    uint32_t length = 0, flags = 0;
+    int32_t code = 0;
+    uint64_t age = 0;
+    const IOReturn result = static_cast<BroadcomBCM2712MailboxUserClient *>(target)->_mailbox->readOpen(arguments->scalarInput[0],
+        static_cast<char *>(arguments->structureOutput), arguments->structureOutputSize, length, code, age, flags);
+    if (result == kIOReturnSuccess) {
+        arguments->structureOutputSize = length;
+        arguments->scalarOutput[0] = static_cast<uint32_t>(code);
+        arguments->scalarOutput[1] = age;
+        arguments->scalarOutput[2] = flags;
     }
     return result;
 }

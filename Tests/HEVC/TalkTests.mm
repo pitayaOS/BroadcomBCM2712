@@ -10,6 +10,7 @@
 //
 
 #import <XCTest/XCTest.h>
+#include <cstring>
 #include <initializer_list>
 #include "../../BroadcomBCM2712HEVC/Talk.hpp"
 #include "../../BroadcomBCM2712HEVC/Wire.h"
@@ -31,8 +32,18 @@ using namespace BroadcomBCM2712HEVC;
     for (uint32_t type : { 1u, uint32_t(kWireVersion), uint32_t(kWireHelper), uint32_t(kWireHelper + 0x10000), 0x74657374u }) {
         XCTAssertEqual(wireVersion(type), 0u, @"no helper's type has a version: %x", type);
     }
-    XCTAssertGreaterThanOrEqual(int(kWireOldest), 2, @"helpers from before the versions are taken");
+    XCTAssertGreaterThanOrEqual(int(kWireOldest), 3, @"helpers that do not ask the kext to begin are taken: the decoder would never work");
     XCTAssertLessThanOrEqual(int(kWireOldest), int(kWireVersion), @"this source's helper is not taken");
+}
+
+/// The sum by which the kext knows the decoder's first picture, against the published examples of FNV-1a
+- (void)testTheSumOfAPicture
+{
+    auto sum = ^(const char *text) { return wireSum(kWireSumBegins, reinterpret_cast<const uint8_t *>(text), strlen(text)); };
+    XCTAssertEqual(sum(""), 0xcbf29ce484222325ull);
+    XCTAssertEqual(sum("a"), 0xaf63dc4c8601ec8cull);
+    XCTAssertEqual(sum("foobar"), 0x85944171f73967e8ull);
+    XCTAssertEqual(sizeof(WireTrial), 16ul);
 }
 
 - (void)testEverythingInAnyOrder

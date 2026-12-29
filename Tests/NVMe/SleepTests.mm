@@ -261,7 +261,7 @@ using Told = std::vector<uint32_t>;
 {
     XCTAssertEqual(NVMe::openFor(1000, 400), 600u);
     XCTAssertEqual(NVMe::openFor(1000, 1000), 0u);
-    XCTAssertEqual(NVMe::openFor(1000, 1001), 0u);              // begun on another core after the clock was read; seen in QEMU as 18446744073709 ms
+    XCTAssertEqual(NVMe::openFor(1000, 1001), 0u);              // begun on another core after the clock was read: not 18446744073709 ms
     XCTAssertEqual(NVMe::openFor(0, ~0ull), 0u);
 }
 

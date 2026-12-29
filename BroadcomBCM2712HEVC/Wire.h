@@ -60,18 +60,40 @@ enum {
 // version 1. The kext takes none before kWireOldest. A helper has to work with older kexts too, as a new one may be installed before the restart into the new kext: a kext of
 // version 1 refuses every type but 0 as a bad argument, and only then does the helper ask with 0 (Kernel.swift).
 enum {
-    kWireVersion = 2,                       // the kext and the helper of the same source: the n of the kext's version 1.0.0d<n>. Raise it together with MODULE_VERSION in the Xcode project
-    kWireOldest = 2,                        // raise it to kWireVersion if older helpers would make wrong pictures, or none. It is 2, as not every helper of version 1 reads `lost`
+    kWireVersion = 4,                       // the kext and the helper of the same source: the n of the kext's version 1.0.0d<n>. Raise it together with MODULE_VERSION in the Xcode project
+    kWireOldest = 3,                        // raise it to kWireVersion if older helpers would make wrong pictures, or none. It is 3, as older ones do not ask the kext to begin (kWireBegin)
     kWireHelper = 0x48450000                // "HE"; the version is in the lower 16 bits
 };
 /// The version of the helper that opens with this type. 0: no helper does
 static inline uint32_t wireVersion(uint32_t type) { return !type ? 1 : (type & 0xffff0000) == kWireHelper ? type & 0xffff : 0; }
 
-// The helper's connection to the kext, which only root may open. It has one call, kWireNext, which waits for the next message:
+// The helper's connection to the kext, which only root may open. Its calls:
+//
+// kWireNext, which waits for the next message:
 //      in      the number of the message that is answered (0: none), and the answer's length in bytes
 //      out     the number of the next message, and its length in bytes
 // The memory of a message is the helper's from the return of this call until its next one. kIOReturnAborted: the wait was interrupted; call again with 0.
-enum { kWireNext = 0 };
+//
+// kWireBegin. BEFORE IT THE KEXT TOUCHES NO REGISTER, and refuses films. The kext starts the memory unit and the decoder, has the decoder make one picture, and compares. It does so once in a
+// start of macOS: what went wrong is not tried again.
+//      in      the length in bytes of what lies in the answer's memory, a WireTrial and what belongs to it; and what its picture has to come to (wireSum). A length of 0 only asks
+//      out     the state after it (kWireNotBegun ...), and how often helpers had asked before in this start of macOS
+//
+// kWireLeave: the helper does not ask the kext to begin.
+//      in      why (kWireEnded ...), for the log and the registry. A later helper may begin all the same
+enum { kWireNext = 0, kWireBegin = 1, kWireLeave = 2 };
+enum { kWireNotBegun = 0, kWireBegins = 1, kWireWorks = 2, kWireFailed = 3 };
+enum { kWireEnded = 1, kWireOff = 2, kWireNoNote = 3, kWireNoTrial = 4, kWireReasons = 4 };
+// Behind it: the parser's numbers, then the picture's coded bytes, each unit behind its length
+typedef struct { uint32_t magic, pictureWords, dataBytes, zero; } WireTrial;
+enum { kWireMostTrial = 0x10000, kWireTrialSide = 1024 };       // the most of a trial's coded bytes; the most of its picture's width and height
+/// Over the picture's rows, luma first and then the two colours side by side (NV12): FNV-1a of 64 bits
+static inline uint64_t wireSum(uint64_t sum, const uint8_t *bytes, uint64_t count)
+{
+    for (uint64_t i = 0; i < count; i++) sum = (sum ^ bytes[i]) * 0x100000001b3ull;
+    return sum;
+}
+#define kWireSumBegins 0xcbf29ce484222325ull
 // The types for IOConnectMapMemory64
 enum { kWireMessageMemory = 0, kWireAnswerMemory = 1 };
 

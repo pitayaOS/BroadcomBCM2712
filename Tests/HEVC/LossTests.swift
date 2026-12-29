@@ -843,7 +843,7 @@ final class LossTests: XCTestCase {
         expect("sets in the record, after a frame that nobody read", trial.frame(anIDR), "decode")
     }
 
-    /// Rules that no other test here looks at. They were found by putting mistakes into the parser on purpose
+    /// Rules that no other test here looks at
     func testSingleRules() {
         let layered = change(aSPS) {
             $0["sps_max_sub_layers_minus1"] = 1

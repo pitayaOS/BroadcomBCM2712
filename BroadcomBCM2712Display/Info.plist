@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>BroadcomBCM2712Display</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>IOClass</key>
+			<string>BroadcomBCM2712Display</string>
+			<key>IOProviderClass</key>
+			<string>BroadcomBCM2712DisplayPort</string>
+		</dict>
+		<key>BroadcomBCM2712FirmwareScreen</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>IOClass</key>
+			<string>BroadcomBCM2712FirmwareScreen</string>
+			<key>IONameMatch</key>
+			<string>simple-framebuffer</string>
+			<key>IOProviderClass</key>
+			<string>IOService</string>
+		</dict>
+	</dict>
+	<key>OSBundleCompatibleVersion</key>
+	<string>$(MODULE_VERSION)</string>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.iokit.IOMobileGraphicsFamily</key>
+		<string>1.0</string>
+		<key>com.apple.iokit.IOSurface</key>
+		<string>87.0</string>
+		<key>com.apple.kpi.bsd</key>
+		<string>20.0</string>
+		<key>com.apple.kpi.iokit</key>
+		<string>20.0</string>
+		<key>com.apple.kpi.libkern</key>
+		<string>20.0</string>
+		<key>com.apple.kpi.mach</key>
+		<string>20.0</string>
+		<key>com.apple.kpi.unsupported</key>
+		<string>20.0</string>
+	</dict>
+	<key>OSBundleRequired</key>
+	<string>Root</string>
+</dict>
+</plist>

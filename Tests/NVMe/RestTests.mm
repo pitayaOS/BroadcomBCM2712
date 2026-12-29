@@ -78,7 +78,7 @@ struct Table {
     XCTAssertEqual(NVMe::powerStates(d.data()).count, 1u);
 }
 
-/// Sandisk Optimus GX 7100M, as nvme-cli showed its states. Linux gives it "to 3 after 100 ms", too
+/// Sandisk Optimus GX 7100M, as nvme-cli shows its states. Linux gives it "to 3 after 100 ms", too
 - (void)testADriveWithoutATable
 {
     const NVMe::PowerStates s = { { { 0, 0, false }, { 0, 0, false }, { 0, 0, false }, { 2000, 3000, true }, { 4000, 12000, true }, { 176000, 25000, true } }, 6, true };

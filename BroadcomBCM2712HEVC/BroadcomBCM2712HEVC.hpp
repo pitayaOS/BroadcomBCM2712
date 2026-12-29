@@ -21,14 +21,18 @@
 //  touched the decoder's clock has to be known to be on, and the watchdog's guard to be set (BroadcomBCM2712IOMMU/Power.hpp, BroadcomBCM2712Watchdog/GuardCalls.h).
 //  Without all of these no program and no helper can open the driver, and macOS decodes HEVC with the processor, as it does without this kext.
 //
+//  No boot argument is needed. With its node in the device tree the driver works on every step of the chip that the tree names (BroadcomBCM2712IOMMU/Choice.hpp).
+//  While macOS starts it touches no register. It begins when the helper asks for it, with one small picture (begin()), and until then every film is macOS's own.
+//
 //  Boot arguments:
-//      hevc=decoder    drive the decoder. It also needs the kext BroadcomBCM2712IOMMU at work, which has a boot argument of its own
-//      hevc=look       switch the decoder's clock on, read two registers, show what they hold in the registry ("b+0x0" and "a+0x3c"), write none, and leave the decoder alone
-//      hevc=map        all that comes before the first access to a register, and no access; also in a simulator, where the node has `no-hardware`
+//      hevc=off        the driver does not start, and nothing is touched
+//      hevc=decoder    for tests: drive the decoder, whatever the chip. BroadcomBCM2712IOMMU has a boot argument of its own for that
+//      hevc=look       for tests: switch the decoder's clock on, read two registers, show what they hold in the registry ("b+0x0" and "a+0x3c"), write none, and leave the decoder alone
+//      hevc=map        for tests: all that comes before the first access to a register, and no access; also in a simulator, where the node has `no-hardware`
 //      hevcsay=<n>     what the decoder answered to each of the first n pictures goes into the log, and not only what is not as known
 //      hevchelp=<ms>   how long the helper usually has for an answer: 10 to 60000, 250 if absent
 //      hevcwait=<ms>   how long a frame may wait for the helper in all, shared by the films that are open: up to 60000, 600 if absent
-//  Without `hevc`, or with another value, the driver does not start.
+//  With another value of `hevc` the driver leaves the decoder alone and says so in the log.
 //
 
 #ifndef BroadcomBCM2712HEVC_hpp
@@ -41,6 +45,7 @@
 #include <IOKit/IOUserClient.h>
 #include "Decoder.hpp"
 #include "Wire.h"
+#include "../BroadcomBCM2712IOMMU/Choice.hpp"
 #include "Order.hpp"
 #include "Talk.hpp"
 #include "Test.h"
@@ -211,8 +216,13 @@ private:
     IONotifier *fNotifier, *fGuardNotifier;         ///< for the IOMMU block's service, and for the guard's before it
     volatile UInt32 fFound, fGuarded;               ///< 1 once it has come
     struct Supply;
+    BCM2712Choice::Choice fChoice;                  ///< whether it works, by the chip or by the boot argument
     Supply *fSupply;                                ///< the clock and the guard (Power.hpp)
-    volatile bool fReady;                           ///< programs and the helper may come
+    volatile bool fReady;                           ///< programs and the helper may come. Films are refused until the decoder has begun
+    IOService *fIOMMU;                              ///< the memory unit's service, once it has come
+    volatile UInt32 fBegun;                         ///< kWireNotBegun ... kWireFailed (Wire.h). The machine and the core are used only after kWireWorks
+    volatile bool fEnds;                            ///< the watchdog could not be taken back
+    volatile SInt32 fAsked;                         ///< how often helpers have asked for that
     KernelMachine *fMachine;
     uint64_t fCopies, fCopyTicks, fCopyLongest;     ///< the thread's; read by whoever looks into the registry
     uint64_t fSamples, fSampleTicks, fSampleLongest;    ///< of these the samples alone, without making the surface's memory ready
@@ -258,6 +268,12 @@ private:
     bool enter();
     void leave();
     bool go();
+    bool works() const { return __atomic_load_n(&fBegun, __ATOMIC_ACQUIRE) == kWireWorks; }
+    void begin(uint64_t length, uint64_t sum);
+    const char *begins(uint64_t length, uint64_t sum);
+    const char *machine();
+    const char *trial(uint64_t length, uint64_t sum);
+    void leaveAlone(uint64_t reason);
     bool put(const Job &job);
     bool pick(Job &job);
     void work();
@@ -309,11 +325,14 @@ private:
     int fProcess;
     uint32_t fVersion;                              ///< as it says itself (wireVersion())
     uint64_t fSince;                                ///< when it came
+    volatile UInt32 fAskedBefore, fEarlier;         ///< it has asked whether the decoder has begun; how often others had asked before it
+    bool fCame;                                     ///< it has made its first call for a message; fSince is that moment from then on
     bool fClosed, fWaits;                           ///< with the driver's lock for the talk. fWaits: a thread is in next()
     IOBufferMemoryDescriptor *fMessages, *fAnswers;
 
     void leave();
     IOReturn next(IOExternalMethodArguments *arguments);
+    IOReturn begin(IOExternalMethodArguments *arguments);
 };
 
 /// For a build of our tests with a pretended decoder (Test.h), which is not in this repository. This kext refuses the connection: its machine is no test.

@@ -12,6 +12,7 @@
 //
 //  How another kext uses it, without linking against this one: it finds the service (class BroadcomBCM2712IOMMUDriver) and calls
 //
+//      service->callPlatformFunction(kBroadcomBCM2712IOMMUBegin, false, nullptr, nullptr, nullptr, nullptr);       // once: nothing is touched before it
 //      uint64_t address = 0;
 //      service->callPlatformFunction(kBroadcomBCM2712IOMMUMap, false, memory, &address, nullptr, nullptr);
 //      ...
@@ -37,6 +38,7 @@
 #pragma once
 #include <IOKit/IOService.h>
 
+#define kBroadcomBCM2712IOMMUBegin "BroadcomBCM2712IOMMUBegin"    // switches the clock on and starts the block. If it fails there is no block until macOS's next start
 #define kBroadcomBCM2712IOMMUMap   "BroadcomBCM2712IOMMUMap"        // param1: IOMemoryDescriptor *; param2: uint64_t *, the device address of its first byte
 #define kBroadcomBCM2712IOMMUUnmap "BroadcomBCM2712IOMMUUnmap"      // param1: uint64_t *, an address that kBroadcomBCM2712IOMMUMap gave
 
@@ -60,7 +62,7 @@ public:
     struct Parts;
 
 private:
-    Parts *fParts = nullptr;                        // the block with what belongs to it. Set once, before the service can be found
+    Parts *fParts = nullptr;                        // the block with what belongs to it. Set once, by begin()
     // How many pages map() has mapped since the start, and how many of them lie in the piece of memory below 1 GB that the loader may have found
     // for macOS besides its own (/chosen/low-memory; no piece: length 0; one that the kernel did not take: no page of it ever comes here).
     // Counts only: no address leaves the kext. With the block's lock
@@ -71,11 +73,13 @@ private:
     // the block's lock
     uint64_t fStrays = 0;
     volatile SInt32 fWarned = 0;
-    bool fServes = false;                           // fParts stays as it is from now on. Set once, before the service can be found
+    bool fServes = false;                           // fParts stays as it is from now on. Set once, by begin()
     uint32_t looked(Parts *parts);
     void warn(uint32_t strays);
     IONotifier *fNotifier = nullptr;                // for the guard's service (Power.hpp)
-    volatile UInt32 fFound = 0;
+    IOService *fGuard = nullptr;                    // retained, once it has come
+    volatile UInt32 fFound = 0, fAsked = 0;
     void found(IOService *guard);
+    IOReturn begin();                               // kBroadcomBCM2712IOMMUBegin
 
 };
