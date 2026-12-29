@@ -118,6 +118,48 @@
                ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE0A940949E73BAE5D191E"
+               BuildableName = "BroadcomBCM2712HEVC.kext"
+               BlueprintName = "BroadcomBCM2712HEVC"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE30670B8703A3896D3A2C"
+               BuildableName = "helper"
+               BlueprintName = "HEVCHelper"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE94067E3893EC9D83B2AA"
+               BuildableName = "BroadcomBCM2712IOMMU.kext"
+               BlueprintName = "BroadcomBCM2712IOMMU"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -193,6 +235,26 @@
                BlueprintIdentifier = "D7FE4C0330D7A1000083ADEE"
                BuildableName = "ConfigSpaceTests.xctest"
                BlueprintName = "ConfigSpaceTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FEF21EF43C6BCF10C42E55"
+               BuildableName = "HEVCTests.xctest"
+               BlueprintName = "HEVCTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FEC582629D467AA7B09CCB"
+               BuildableName = "IOMMUTests.xctest"
+               BlueprintName = "IOMMUTests"
                ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
             </BuildableReference>
          </TestableReference>

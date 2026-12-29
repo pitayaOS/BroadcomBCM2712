@@ -1,0 +1,15 @@
+// Copyright 2026 Alex Garcia
+// SPDX-License-Identifier: Apache-2.0
+        // The hardware video decoder (HEVC), for BroadcomBCM2712HEVC.kext. For a simulator without these registers add `no-hardware`.
+        // The two ranges and the interrupt are what the Raspberry Pi 5's own device tree says, read as a description of the board. From
+        // there, too, is the decoder's clock, the firmware's number 11; it is not in the node, as the kext knows it itself. The names are ours,
+        // `compatible` too, so that no other driver matches. The kext gives the decoder memory only through the block of iommu.dtsi, so both nodes
+        // belong together. Without the boot argument `hevc=decoder` it plays nothing on the chip.
+        // The tree in pitayaOS/DeviceTrees has this node already: add it only to a tree that has none, never twice.
+        hevc {
+            name = "hevc";
+            compatible = "xcr,bcm2712-hevc";
+            reg = <0x00800000 0x0 0x10000 0x0  0x00840000 0x0 0x1000 0x0>;
+            interrupts = <0x82 0x1 0x80 0x0>;           // SPI 98, a level: INTID 130
+            interrupt-parent = <0x2>;                   // the GIC's AAPL,phandle in the Pi's tree
+        };

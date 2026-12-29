@@ -132,6 +132,60 @@
       ]
     },
     {
+      "kind": "folder",
+      "path": "BroadcomBCM2712HEVC",
+      "target-membership": [
+        "BroadcomBCM2712HEVC"
+      ],
+      "membership-exceptions": [
+        {
+          "target": "BroadcomBCM2712HEVC",
+          "exclusions": [
+            "Info.plist"
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "folder",
+      "path": "BroadcomBCM2712IOMMU",
+      "target-membership": [
+        "BroadcomBCM2712IOMMU"
+      ],
+      "membership-exceptions": [
+        {
+          "target": "BroadcomBCM2712IOMMU",
+          "exclusions": [
+            "Info.plist"
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "folder",
+      "path": "HEVCHelper",
+      "target-membership": [
+        "HEVCHelper",
+        "HEVCTests"
+      ],
+      "membership-exceptions": [
+        {
+          "target": "HEVCHelper",
+          "exclusions": [
+            "io.xcr.BroadcomBCM2712HEVC.helper.plist"
+          ]
+        },
+        {
+          "target": "HEVCTests",
+          "exclusions": [
+            "io.xcr.BroadcomBCM2712HEVC.helper.plist",
+            "Kernel.swift",
+            "main.swift"
+          ]
+        }
+      ]
+    },
+    {
       "kind": "group",
       "name": "Tests",
       "children": [
@@ -182,6 +236,20 @@
           "path": "Tests/Watchdog",
           "target-membership": [
             "PMWatchdogTests"
+          ]
+        },
+        {
+          "kind": "folder",
+          "path": "Tests/HEVC",
+          "target-membership": [
+            "HEVCTests"
+          ]
+        },
+        {
+          "kind": "folder",
+          "path": "Tests/IOMMU",
+          "target-membership": [
+            "IOMMUTests"
           ]
         }
       ]
@@ -292,6 +360,36 @@
         {
           "path": "<PRODUCTS>/PMWatchdogTests.xctest",
           "id": "D7FE4B3A30D79FE00083ADEE",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/BroadcomBCM2712HEVC.kext",
+          "id": "D7FEA2BA50DC0C2A17B3D2F9",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/BroadcomBCM2712IOMMU.kext",
+          "id": "D7FE23BD107D2901C614940F",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/helper",
+          "id": "D7FEECB9F6A7256A8441F4D7",
+          "type": "compiled.mach-o.executable",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/HEVCTests.xctest",
+          "id": "D7FEED91C3E3C53886A6EFAE",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/IOMMUTests.xctest",
+          "id": "D7FE6569E1D61FC48124AD0A",
           "type": "wrapper.cfbundle",
           "index": false
         }
@@ -846,6 +944,200 @@
         "GENERATE_INFOPLIST_FILE": "YES",
         "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.PMWatchdogTests",
         "PRODUCT_NAME": "$(TARGET_NAME)"
+      }
+    },
+    {
+      "name": "BroadcomBCM2712HEVC",
+      "id": "D7FE0A940949E73BAE5D191E",
+      "product": "Products/BroadcomBCM2712HEVC.kext",
+      "product-type": "kernel-extension",
+      "build-phases": [
+        "headers",
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Check the instructions",
+          "input-paths": [
+            "$(SHARED_TOOLS)/check_kext.py",
+            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
+          ],
+          "output-paths": [
+            "$(DERIVED_FILE_DIR)/checked"
+          ],
+          "shell": "/bin/sh",
+          "script": "if [ -f \"$SHARED_TOOLS/check_kext.py\" ]; then exec /usr/bin/python3 \"$SHARED_TOOLS/check_kext.py\" \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\" \"$DERIVED_FILE_DIR/checked\"; fi\necho \"warning: no ../Shared: the instructions are not checked\"\n"
+        }
+      ],
+      "build-settings": {
+        "ARCHS": "arm64e",
+        "CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER": "NO",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "BroadcomBCM2712HEVC/Info.plist",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
+        "MACOSX_DEPLOYMENT_TARGET": "26.6",
+        "MARKETING_VERSION": "1.0.0",
+        "MODULE_NAME": "io.xcr.BroadcomBCM2712HEVC",
+        "MODULE_VERSION": "1.0.0d2",
+        "OTHER_CFLAGS": [
+          "$(inherited)",
+          "-mcpu=apple-a12",
+          "-mgeneral-regs-only",
+          "-fno-jump-tables",
+          "-fno-builtin-printf",
+          "-Wno-four-char-constants",
+          "-Wno-multichar"
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712HEVC",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "RUN_CLANG_STATIC_ANALYZER": "YES",
+        "SHARED_TOOLS": "$(SRCROOT)/../Shared",
+        "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "WRAPPER_EXTENSION": "kext",
+        "GCC_OPTIMIZATION_LEVEL": "2",
+        "GCC_OPTIMIZATION_LEVEL[config=Debug]": "0",
+        "CLANG_WARN_COMMA": "NO"
+      }
+    },
+    {
+      "name": "BroadcomBCM2712IOMMU",
+      "id": "D7FE94067E3893EC9D83B2AA",
+      "product": "Products/BroadcomBCM2712IOMMU.kext",
+      "product-type": "kernel-extension",
+      "build-phases": [
+        "headers",
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Check the instructions",
+          "input-paths": [
+            "$(SHARED_TOOLS)/check_kext.py",
+            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
+          ],
+          "output-paths": [
+            "$(DERIVED_FILE_DIR)/checked"
+          ],
+          "shell": "/bin/sh",
+          "script": "if [ -f \"$SHARED_TOOLS/check_kext.py\" ]; then exec /usr/bin/python3 \"$SHARED_TOOLS/check_kext.py\" \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\" \"$DERIVED_FILE_DIR/checked\"; fi\necho \"warning: no ../Shared: the instructions are not checked\"\n"
+        }
+      ],
+      "build-settings": {
+        "ARCHS": "arm64e",
+        "CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER": "NO",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "BroadcomBCM2712IOMMU/Info.plist",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
+        "MACOSX_DEPLOYMENT_TARGET": "26.6",
+        "MARKETING_VERSION": "1.0.0",
+        "MODULE_NAME": "io.xcr.BroadcomBCM2712IOMMU",
+        "MODULE_VERSION": "1.0.0d1",
+        "OTHER_CFLAGS": [
+          "$(inherited)",
+          "-mcpu=apple-a12",
+          "-mgeneral-regs-only",
+          "-fno-jump-tables",
+          "-fno-builtin-printf",
+          "-Wno-four-char-constants",
+          "-Wno-multichar"
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712IOMMU",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "RUN_CLANG_STATIC_ANALYZER": "YES",
+        "SHARED_TOOLS": "$(SRCROOT)/../Shared",
+        "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "WRAPPER_EXTENSION": "kext",
+        "GCC_OPTIMIZATION_LEVEL": "2",
+        "GCC_OPTIMIZATION_LEVEL[config=Debug]": "0",
+        "CLANG_WARN_COMMA": "NO"
+      }
+    },
+    {
+      "name": "HEVCHelper",
+      "id": "D7FE30670B8703A3896D3A2C",
+      "product": "Products/helper",
+      "product-type": "tool",
+      "build-phases": [
+        "compile-sources",
+        "frameworks"
+      ],
+      "build-settings": {
+        "ARCHS": "arm64",
+        "CODE_SIGN_IDENTITY": "-",
+        "CODE_SIGN_STYLE": "Manual",
+        "DEVELOPMENT_TEAM": "",
+        "MACOSX_DEPLOYMENT_TARGET": "26.0",
+        "PRODUCT_NAME": "helper",
+        "PRODUCT_MODULE_NAME": "helper",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712HEVC.helper",
+        "SWIFT_VERSION": "6.0",
+        "SWIFT_OBJC_BRIDGING_HEADER": "HEVCHelper/Kernel.h",
+        "SWIFT_STRICT_MEMORY_SAFETY": "YES",
+        "SWIFT_COMPILATION_MODE": "wholemodule",
+        "SWIFT_OPTIMIZATION_LEVEL": "-O",
+        "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
+        "OTHER_SWIFT_FLAGS": [
+          "$(inherited)",
+          "-target-cpu",
+          "cortex-a76"
+        ]
+      }
+    },
+    {
+      "name": "HEVCTests",
+      "id": "D7FEF21EF43C6BCF10C42E55",
+      "product": "Products/HEVCTests.xctest",
+      "product-type": "bundle.unit-test",
+      "build-phases": [
+        "compile-sources",
+        "frameworks"
+      ],
+      "build-settings": {
+        "CODE_SIGN_IDENTITY": "-",
+        "CODE_SIGN_STYLE": "Manual",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.HEVCTests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SWIFT_VERSION": "6.0",
+        "SWIFT_STRICT_MEMORY_SAFETY": "YES",
+        "SWIFT_OBJC_BRIDGING_HEADER": "BroadcomBCM2712HEVC/Wire.h",
+        "CLANG_WARN_COMMA": "NO",
+        "SWIFT_OPTIMIZATION_LEVEL": "-O",
+        "ENABLE_TESTABILITY": "YES"
+      }
+    },
+    {
+      "name": "IOMMUTests",
+      "id": "D7FEC582629D467AA7B09CCB",
+      "product": "Products/IOMMUTests.xctest",
+      "product-type": "bundle.unit-test",
+      "build-phases": [
+        "compile-sources",
+        "frameworks"
+      ],
+      "build-settings": {
+        "CODE_SIGN_IDENTITY": "-",
+        "CODE_SIGN_STYLE": "Manual",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.IOMMUTests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "HEADER_SEARCH_PATHS": [
+          "$(inherited)",
+          "Tests/IOMMU/kernel"
+        ],
+        "CLANG_WARN_COMMA": "NO"
       }
     }
   ],

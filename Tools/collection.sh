@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # collection.sh <kernel> <output> [--without <driver>]... [--kext <path>]... [bundle id...]: a kernel collection for the Raspberry Pi 5
 #   <kernel>    kernel.development.bcm2712 of the XNU for the Pi 5. The file itself is not changed
-#   --without   leave one of this project's drivers out: Clocks, GPIO, Mailbox, NVMe, PCIe, UART or Watchdog. PCIe without NVMe is refused
+#   --without   leave one of this project's drivers out: Clocks, GPIO, HEVC, IOMMU, Mailbox, NVMe, PCIe, UART or Watchdog. PCIe without NVMe is refused, and HEVC without IOMMU or Watchdog
 #   --kext      a kext of your own, or of another project, such as RP1's
 #   bundle id   further kexts of Apple's, out of the KDK. What they need comes along
 # Build the kexts first: Tools/build.sh. Needs Apple's Kernel Debug Kit for macOS 26.5 (25F71), at its usual place or in $KDK. No root, nothing is installed or loaded, and
@@ -20,7 +20,7 @@ kdk="${KDK:-/Library/Developer/KDKs/KDK_26.5_25F71.kdk}"; apple="$kdk/System/Lib
 case "$out" in "$kdk"*|/System/*|/Library/*) stop "not into $out";; esac
 [ ! -e "$out" ] && [ ! -L "$out" ] || stop "$out is there already: nothing is replaced. Give another name, and keep the collection that worked last"
 
-ours=(Clocks GPIO Mailbox NVMe PCIe UART Watchdog); kexts=(); ids=(com.apple.kec.corecrypto)
+ours=(Clocks GPIO HEVC IOMMU Mailbox NVMe PCIe UART Watchdog); kexts=(); ids=(com.apple.kec.corecrypto)
 while [ $# -gt 0 ]; do
     case "$1" in
         --without) [ $# -ge 2 ] || usage; left=(); for d in "${ours[@]}"; do [ "$d" = "$2" ] || left+=("$d"); done
@@ -36,6 +36,11 @@ names=" "; for k in ${kexts[@]+"${kexts[@]}"}; do [ -d "$k" ] || stop "no kext a
 hasPCIe=; hasNVMe=; case "$names" in *" io.xcr.BroadcomBCM2712PCIe "*) hasPCIe=yes;; esac; case "$names" in *" io.xcr.BroadcomBCM2712NVMe "*) hasNVMe=yes;; esac
 # Apple's own driver would take the drive, and it does not know that the drive does not see the processors' caches
 [ -z "$hasPCIe" ] || [ -n "$hasNVMe" ] || stop "REFUSED: BroadcomBCM2712PCIe without BroadcomBCM2712NVMe can damage the data on an NVMe drive"
+# The decoder's driver gets its memory from the IOMMU's, and neither touches a register without the watchdog's guard: such a collection would start, and never decode a film
+case "$names" in *" io.xcr.BroadcomBCM2712HEVC "*)
+    case "$names" in *" io.xcr.BroadcomBCM2712IOMMU "*) ;; *) stop "REFUSED: BroadcomBCM2712HEVC without BroadcomBCM2712IOMMU decodes nothing, as it gets the decoder's memory from that kext. Add --without HEVC, or leave IOMMU in";; esac
+    case "$names" in *" io.xcr.BroadcomBCM2712Watchdog "*) ;; *) stop "REFUSED: BroadcomBCM2712HEVC without BroadcomBCM2712Watchdog decodes nothing, as it touches no register without that kext's guard. Add --without HEVC, or leave Watchdog in";; esac;;
+esac
 
 work="$out.work"; mkdir -p "$(dirname "$out")"; [ ! -e "$work" ] || stop "$work is there already: from a run that was ended? Look at it, then delete it"
 mkdir "$work"
@@ -104,5 +109,8 @@ kmutil create -z -x -V development -a arm64e -n boot -s none --build 25F71 "${ro
 [ -s "$work/made.development" ] || { tail -20 "$work/kmutil.txt" | cut -c1-600 >&2; stop "kmutil has made no collection"; }
 inside="$(kmutil inspect --no-header -B "$work/made.development" | awk '{print $1}')"
 for i in "${ids[@]}"; do grep -Fxq "$i" <<< "$inside" || stop "$i is not in the collection"; done
+if grep -Fxq io.xcr.BroadcomBCM2712HEVC <<< "$inside" && grep -Fxq com.apple.driver.AppleVideoToolboxParavirtualization <<< "$inside"; then
+    stop "REFUSED: BroadcomBCM2712HEVC and Apple's AppleVideoToolboxParavirtualization have a class of the same name, and both are in it. Leave Apple's out, or add --without HEVC --without IOMMU"
+fi
 mv -n "$work/made.development" "$out"; [ ! -e "$work/made.development" ] || stop "$out has come meanwhile, and stays as it is"
 echo "$out: $(wc -l <<< "$inside" | tr -d ' ') kexts, of which ours:$(grep '^io\.xcr\.' <<< "$inside" | sed 's/^io\.xcr\./ /' | tr -d '\n')"

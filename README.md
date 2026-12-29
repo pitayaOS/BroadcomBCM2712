@@ -2,7 +2,7 @@
 
 macOS drivers (IOKit kernel extensions, C++) for what is in the BCM2712, the Raspberry Pi 5's processor.
 
-**This is a first version.** These drivers run on Raspberry Pis every day, the PCI Express and NVMe drivers in these versions since 28 December 2026. New are the watchdog, which has been on two Pis since that day, and the script that makes a kernel collection: see their pages. It is not finished, and it was written for a few boards. Each driver's page says what works and what nobody has tried.
+**This is a first version.** These drivers run on Raspberry Pis every day, the PCI Express and NVMe drivers in these versions since 28 December 2026. New are the watchdog, which has been on two Pis since that day, and the script that makes a kernel collection: see their pages. **The video decoder is a preview:** this version of it has run on one Pi since 29 December 2026, builds before it on two. The project is not finished, and it was written for a few boards. Each driver's page says what works and what nobody has tried.
 
 **Two dangers:**
 
@@ -19,12 +19,14 @@ macOS drivers (IOKit kernel extensions, C++) for what is in the BCM2712, the Ras
 | `BroadcomBCM2712UART` | The serial port to the Bluetooth chip | [BroadcomBCM2712UART](Documents/BroadcomBCM2712UART.md) |
 | `BroadcomBCM2712Mailbox` | Lets apps read the board's state from its firmware: temperature, throttling, clocks, voltages | [BroadcomBCM2712Mailbox](Documents/BroadcomBCM2712Mailbox.md) |
 | `BroadcomBCM2712Clocks` | Shows the processor's clocks, and with a boot argument keeps it at its full one | [BroadcomBCM2712Clocks](Documents/BroadcomBCM2712Clocks.md) |
+| `BroadcomBCM2712HEVC` | **Preview.** The hardware decoder for HEVC (H.265) films, for programs that decode through macOS's VideoToolbox. It has a helper process, `HEVCHelper` | [BroadcomBCM2712HEVC](Documents/BroadcomBCM2712HEVC.md) |
+| `BroadcomBCM2712IOMMU` | **Preview.** The decoder's memory unit | [BroadcomBCM2712IOMMU](Documents/BroadcomBCM2712IOMMU.md) |
 
-BroadcomBCM2712NVMe needs BroadcomBCM2712PCIe and NVMeStubs, and BroadcomBCM2712UART needs BroadcomBCM2712GPIO once it is opened. No kext links to another. BroadcomBCM2712NVMe takes every NVMe drive by its PCI class; each of the others matches on its node's `compatible`. What one needs from another it asks that one for.
+BroadcomBCM2712NVMe needs BroadcomBCM2712PCIe and NVMeStubs, and BroadcomBCM2712UART needs BroadcomBCM2712GPIO once it is opened. BroadcomBCM2712HEVC needs BroadcomBCM2712IOMMU, BroadcomBCM2712Watchdog and its helper. No kext links to another. BroadcomBCM2712NVMe takes every NVMe drive by its PCI class; each of the others matches on its node's `compatible`. What one needs from another it asks that one for.
 
 "C1" and "D0" on the pages are versions (steppings) of the BCM2712. Both are in Raspberry Pi 5 boards; [BroadcomBCM2712GPIO](Documents/BroadcomBCM2712GPIO.md) says how to tell them apart. The pages say with which one something was tried.
 
-**Not here:** the display and sound at the HDMI ports, the SD card, video decoding in hardware, and the green status light.
+**Not here:** the display and sound at the HDMI ports, the SD card, video decoding in hardware for anything but HEVC, and the green status light.
 
 ## Other drivers for the same board
 
@@ -35,7 +37,7 @@ BroadcomBCM2712NVMe needs BroadcomBCM2712PCIe and NVMeStubs, and BroadcomBCM2712
 
 ## What you need
 
-- A Raspberry Pi 5 that already starts macOS 26.5 (25F71). The PCI Express, NVMe and watchdog drivers are built on classes of Apple's as they are in this one version, and do not check it themselves: do not update macOS on the Pi.
+- A Raspberry Pi 5 that already starts macOS 26.5 (25F71). The PCI Express, NVMe and watchdog drivers are built on classes of Apple's as they are in this one version, the video decoder on messages of VideoToolbox, and they do not check it themselves: do not update macOS on the Pi.
 - The [XNU kernel for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), and with it a loader that starts it, and a [device tree](https://github.com/pitayaOS/DeviceTrees). **The loader is not public yet**, and without it nothing here can run on a Pi. What the drivers want from the kernel beyond Apple's own is on their pages. The kexts are built for arm64e, as Apple's are, and have instructions for pointer authentication that the Pi's processor lacks: that kernel replaces them.
 - The kexts in that system's kernel collection, and in its device tree the nodes from `DeviceTree/`. The node `firmware`, for BroadcomBCM2712Mailbox and BroadcomBCM2712Clocks, is in `raspberrypi/bcm2712.dtsi` of [pitayaOS/DeviceTrees](https://github.com/pitayaOS/DeviceTrees).
 - To build: a Mac with an Xcode that opens a `project.xcproj`; built here with Xcode 27.3 on macOS 27.2, which is also the oldest that the unit tests are set to. The kexts are set to 26.6 as the oldest; in a kernel collection macOS 26.5 takes them all the same, and that is how they run.
@@ -48,6 +50,7 @@ BroadcomBCM2712NVMe needs BroadcomBCM2712PCIe and NVMeStubs, and BroadcomBCM2712
 2. `BroadcomBCM2712Clocks`, first without its boot argument.
 3. `BroadcomBCM2712GPIO`, with the right `pin-layout`, then `BroadcomBCM2712UART`.
 4. `BroadcomBCM2712PCIe` **and** `BroadcomBCM2712NVMe` together, first with `look-only` in the node, on a macOS that starts from somewhere else; then without it, with a drive that holds nothing you need.
+5. `BroadcomBCM2712IOMMU` **and** `BroadcomBCM2712HEVC` together, after their helper is installed. They do nothing without boot arguments, see [BroadcomBCM2712HEVC](Documents/BroadcomBCM2712HEVC.md).
 
 ## The log
 
@@ -56,7 +59,8 @@ Each line begins with the kext's name.
 | Boot argument | What it does |
 |---|---|
 | `bcm2712-log=1` | More detail from some of the drivers, see their pages |
-| `log-watchdog=1` | BroadcomBCM2712Watchdog prints only errors and the basic lines. `2` is the usual, `3` has more. `pilog=1` is the same for every driver that prints through `PiLog/`; here that is this one so far |
+| `log-watchdog=1` | BroadcomBCM2712Watchdog prints only errors and the basic lines. `2` is the usual, `3` has more. `pilog=1` is the same for every driver that prints through `PiLog/`; here those are BroadcomBCM2712Watchdog, BroadcomBCM2712HEVC and BroadcomBCM2712IOMMU |
+| `log-hevc=1`, `log-iommu=1` | The same for BroadcomBCM2712HEVC and BroadcomBCM2712IOMMU |
 | `serial=0x13` | Apple's own: detail goes only to the system's log, not to the serial port |
 
 ## Layout
@@ -64,10 +68,11 @@ Each line begins with the kext's name.
 | Folder | What |
 |---|---|
 | `BroadcomBCM2712*/`, `NVMeStubs/` | One folder for each kext, with its `Info.plist` |
-| `PiLog/` | The header with which BroadcomBCM2712Watchdog prints to the log |
+| `HEVCHelper/` | The video decoder's helper process, in Swift, and its launchd file |
+| `PiLog/` | The header with which BroadcomBCM2712Watchdog, BroadcomBCM2712HEVC and BroadcomBCM2712IOMMU print to the log |
 | `Tests/<driver>/` | Unit tests, which run on the Mac |
-| `DeviceTree/` | The nodes for PCIe, GPIO, UART and the watchdog |
-| `Tools/` | `build.sh`, `collection.sh`, checks that run during a build, and the script that writes `IONVMeController.hpp` |
+| `DeviceTree/` | The nodes for PCIe, GPIO, UART, the watchdog, the video decoder and its memory unit |
+| `Tools/` | `build.sh`, `collection.sh`, checks that run during a build, the script that writes `IONVMeController.hpp`, and `HEVC/install.sh`, which installs the video decoder's helper on a Pi |
 | `Documents/` | One page for each driver, and [KernelCollection](Documents/KernelCollection.md) |
 
 ## Build
@@ -75,8 +80,8 @@ Each line begins with the kext's name.
 Open `BroadcomBCM2712.xcodeproj`. The scheme All BCM2712 Drivers builds every kext and runs every unit test; each driver also has its own. From the shell:
 
 ```sh
-Tools/build.sh                  # every kext, into build/xcode/Build/Products/Release
-Tools/build.sh PCIe             # one driver: Clocks, GPIO, Mailbox, NVMe, PCIe, UART or Watchdog
+Tools/build.sh                  # every kext and the helper, into build/xcode/Build/Products/Release
+Tools/build.sh PCIe             # one driver: Clocks, GPIO, HEVC, IOMMU, Mailbox, NVMe, PCIe, UART or Watchdog
 Tools/build.sh test             # every unit test; or of one driver: test PCIe
 ```
 
@@ -89,5 +94,7 @@ A good build ends with BUILD SUCCEEDED, a good test with TEST SUCCEEDED and 0 fa
 ## Licence
 
 Apache 2.0, see [LICENSE](LICENSE). [CREDITS](CREDITS.md) says whose work this builds on.
+
+H.265, which BroadcomBCM2712HEVC decodes, is covered by patents of others. This licence gives no right to those.
 
 Raspberry Pi is a trademark of Raspberry Pi Ltd. This project is not affiliated with or endorsed by Raspberry Pi Ltd.

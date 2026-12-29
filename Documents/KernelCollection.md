@@ -6,6 +6,7 @@ macOS on a Raspberry Pi 5 starts from one file that holds the kernel and all its
 |---|---|
 | The script as it is here, with a kernel from [pitayaOS/xnu](https://github.com/pitayaOS/xnu) and the KDK for 26.5 | On one Mac with macOS 27.2 |
 | Its collection starts from an NVMe drive, writes and reads it | In the simulator (QEMU): about 230,000 blocks written by four processes at once, every block of the drive compared, none wrong; also with a drive that reports errors, and one that stops answering |
+| With `BroadcomBCM2712HEVC` and `BroadcomBCM2712IOMMU`, which are new in it | The collection was made on a Mac with macOS 27.3, 53 kexts. It has not been started anywhere yet |
 | Its collection on a Pi | Not yet. Pis run collections made the same way by an older script of ours |
 
 ## What you need
@@ -26,6 +27,16 @@ Tools/collection.sh <kernel> ~/pi.kc --kext ~/RP1/build/xcode/Build/Products/Rel
 `--kext` takes further kexts, for example those of [RP1](https://github.com/pitayaOS/RP1). A plain name after them is the identifier of one of Apple's kexts in the KDK; what it needs comes along, as Apple's `com.apple.driver.watchdog` does with BroadcomBCM2712Watchdog. **A whole macOS needs many more of Apple's kexts than this script puts in by itself**: file systems, networking, security, graphics. Which ones is not described here yet. While it works, everything lies in `<output>.work`, which goes at the end. At the first thing that is wrong it stops with a message and leaves no collection behind. If there is already something at `<output>` it does not begin: nothing is replaced.
 
 **It refuses `BroadcomBCM2712PCIe` without `BroadcomBCM2712NVMe`.** Apple's own NVMe driver would then take the drive, and data on it could be damaged ([why](BroadcomBCM2712NVMe.md)).
+
+**It refuses `BroadcomBCM2712HEVC` without `BroadcomBCM2712IOMMU` or without `BroadcomBCM2712Watchdog`.** That would damage nothing, but no film would ever be decoded: the video decoder gets its memory from the first, and no register of it is touched without the guard of the second ([more](BroadcomBCM2712HEVC.md)). To leave the video decoder out:
+
+```sh
+Tools/collection.sh <kernel> ~/pi.kc --without HEVC --without IOMMU
+```
+
+**It also refuses it together with Apple's `AppleVideoToolboxParavirtualization`,** which has a class of the same name. That kext can come along as something that another one needs, so the finished collection is looked at. Nobody has tried to start one with both.
+
+Its helper is no kext, and is not in the collection: `Tools/HEVC/install.sh` installs it on the Pi.
 
 ## What is done to two of Apple's kexts, and why
 

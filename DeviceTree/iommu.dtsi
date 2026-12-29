@@ -1,0 +1,12 @@
+// Copyright 2026 Alex Garcia
+// SPDX-License-Identifier: Apache-2.0
+        // The memory unit (IOMMU) of the hardware video decoder, for BroadcomBCM2712IOMMU.kext. For a simulator without these registers add `no-hardware`.
+        // `compatible` and `reg` are what the Raspberry Pi 5's own device tree says, read as a description of the board: 0x80 bytes at
+        // 0x10_0000_5100. The node's name is ours. The chip has two more blocks of this kind, the display's at 0x5200 and the cameras' at 0x5280.
+        // Give them no node for this kext: it refuses every place but 0x5100. Without the boot argument `iommu=decoder` it touches no register.
+        // The tree in pitayaOS/DeviceTrees has this node already: add it only to a tree that has none, never twice.
+        iommu-codec {
+            name = "iommu-codec";
+            compatible = "brcm,bcm2712-iommu";
+            reg = <0x00005100 0x0 0x80 0x0>;
+        };
