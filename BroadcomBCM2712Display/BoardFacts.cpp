@@ -139,6 +139,11 @@ bool hasProperty(const char *path, const char *name, uint32_t least, Is is)
 
 } // namespace
 
+bool Display::isRecovery()
+{
+    return hasProperty("/chosen", "osenvironment", 1, [](const char *text, uint32_t bytes) { return Board::hasName(text, bytes, "recoveryos"); });
+}
+
 Board Display::boardFacts(IOService *provider)
 {
     Board board;
@@ -147,7 +152,7 @@ Board Display::boardFacts(IOService *provider)
     board.hasGraphics = graphics != nullptr;
     OSSafeReleaseNULL(graphics);
     board.isAfterInstalling = Board::isAfterInstallation(PE_boot_args());
-    board.isRecovery = hasProperty("/chosen", "osenvironment", 1, [](const char *text, uint32_t bytes) { return Board::hasName(text, bytes, "recoveryos"); });
+    board.isRecovery = isRecovery();
     const auto hasSize = [](const char *place, uint32_t) {
         uint64_t size = 0;
         memcpy(&size, place + 8, sizeof(size));         // 0: the loader has left the place empty

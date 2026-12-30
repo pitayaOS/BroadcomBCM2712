@@ -34,6 +34,9 @@
 //  picture's packets, and with the pair's lock, as whatever touches a port. Switching off ends all packets first; after a mode's last step the sound's are sent again, if the monitor takes sound. In the dark
 //  the sound's own part runs on, silently.
 //
+//  A monitor may keep over a restart that the signal is scrambled, and the firmware's is not. So its word is taken back when macOS goes down in good order, leave(), and at the start if it is there all the same: takeBackWord()
+//  for whoever shows the picture then, mendSignal() for a port of the driver's own.
+//
 //  Not there yet: 10 bit. Without the monitor's EDID only the firmware's own mode is offered.
 //
 
@@ -49,6 +52,7 @@
 #include "EDIDReader.hpp"
 #include "FirmwareScreen.hpp"
 #include "HotPlug.hpp"
+#include "LeftWord.hpp"
 #include "ModeJudge.hpp"
 #include "ModeTrial.hpp"
 #include "PictureFlip.hpp"
@@ -65,9 +69,9 @@ class BroadcomBCM2712HdmiPort : public BroadcomBCM2712DisplayPort
 public:
     /// The firmware's picture. `base`: where the display's blocks begin, 0x107c400000, or a test's stand-in for them. Reads only, but for our own lists. Null if the port is not as expected; the log and `whyNot` say why.
     /// `firmware`: whose picture it is, for the kernel's text; it stays as long as this port. `lit`: the other port, which is ours and has a monitor, if this one has none; then this one is left as it is until switchOff().
-    /// `isNobodyAtZero`: HDMI 0 is on, but has no monitor by its EDID, and is not ours: the kernel's text belongs to HDMI 1, whatever HDMI 0 shows
+    /// `isNobodyAtZero`: HDMI 0 is on, but has no monitor by its EDID, and is not ours: the kernel's text belongs to HDMI 1, whatever HDMI 0 shows. `wasTold`: takeBackWord()'s answer
     static BroadcomBCM2712HdmiPort *make(const Picture &screen, uint64_t address, screen::FirmwareScreen &firmware, uint64_t base, BroadcomBCM2712PortPair *pair, uint32_t number, bool isOneOfTwo, OSData *edid,
-                                         const Display::Ways &ways, bool isOnTrial, const BroadcomBCM2712HdmiPort *lit = nullptr, const char **whyNot = nullptr, bool isNobodyAtZero = false);
+                                         const Display::Ways &ways, bool isOnTrial, const BroadcomBCM2712HdmiPort *lit = nullptr, const char **whyNot = nullptr, bool isNobodyAtZero = false, bool wasTold = false);
     void free() override;
     IOReturn setProperties(OSObject *properties) override;
 
@@ -101,6 +105,12 @@ public:
 
     static constexpr uint64_t kBlocks = 0x107c400000;
     static uint32_t measuredClock();
+
+    /// Only for a port of a D0 chip, and as long as nobody else uses the monitors' wires: at the start, and where the port stays the firmware's also later, whenever `search` asks. Nothing of the port is touched. If the monitor was told of a scrambled signal and there is a plain one, it is told so.
+    /// `isPlain`: that is certain by the picture's size. `isAtStart`: there is time to wait for its answer. False if there was nothing to take back
+    static bool takeBackWord(uint64_t base, uint32_t number, bool isPlain, Display::LeftWord::Search &search, bool isAtStart);
+    /// After it, where the port is the firmware's: waits for the monitor, for the log
+    static void sayWhatCame(uint64_t base, uint32_t number);
 
     // For the thread that watches the plugs, which never has the framebuffer's gate
     uint32_t number() const { return _place.number; }
@@ -142,6 +152,10 @@ private:
         volatile uint32_t *standIn;                 ///< A test's in place of the firmware: the clock asked for, how often, and whether it is given; the same for what the monitor is told, but 0 if it takes it
         /// The stand-in's words for this port's monitor: from the third on, and for port 1 0x80 bytes further. The first three are the clock, which both share, and so are 10 and 11: silence()
         volatile uint32_t *theirs() const { return standIn + 32 * number; }
+        /// All that the monitor's data line needs. False if a test's stand-in does not map; without the pins there is nothing over 340 MHz, and all else is as before
+        bool openWires(uint64_t base);
+        void closeWires();
+        bool takeBack(Display::LeftWord::Search &search, bool isPlain, bool isAtStart, uint32_t &state) const;
         volatile uint32_t *word(Display::PortStep::Block block, uint32_t offset) const { return reinterpret_cast<volatile uint32_t *>(maps[block]->getVirtualAddress() + offset); }
         uint32_t read(Display::PortStep::Block block, uint32_t offset) const { return *word(block, offset); }
         void write(Display::PortStep::Block block, uint32_t offset, uint32_t value) const
@@ -243,6 +257,9 @@ private:
     bool _wasOther;                                 ///< Once already, and we have set the firmware's mode after it
     bool _isLeft;                                   ///< For good: nothing is written to the port any more
     bool _isGone;                                   ///< And it is off
+    IONotifier *_goingDown;                         ///< The kernel's word that it restarts or switches off
+    _Atomic(bool) _isLeaving;                       ///< It has come: no mode is lit any more
+    Display::LeftWord::Search _search;              ///< While the signal is a plain one. With the pair's lock
     Display::ModeJudge _judge;                      ///< Not for modes on trial
     uint64_t _known, _knownFirst;                   ///< Sums of the EDID of the monitor that _judge knows, and of its first block; 0 at first
     uint32_t _plugged, _met;                        ///< How often a monitor was plugged in: with _lock; and as it was when _judge met the present one
@@ -276,11 +293,16 @@ private:
     void lockSound() { if (_maySound) { lockPort(); } }
     void unlockSound() { if (_maySound) { unlockPort(); } }
 
-    const char *take(const Picture &screen, uint64_t address, uint64_t base, uint32_t number, bool isNobodyAtZero);
+    const char *take(const Picture &screen, uint64_t address, uint64_t base, uint32_t number, bool isNobodyAtZero, bool wasTold);
     const char *takeAlone(bool isTextWanted);
     /// The kernel's text is, or was, in the pictures of this port
     bool hasText() const { return !_isAlone || _isTextOurs; }
     void readAtStart();
+    void mendSignal();
+    Shown searchWord();
+    bool beginAnew(bool tellsAgain);
+    static IOReturn systemSays(void *target, void *, UInt32 message, IOService *, void *, vm_size_t);
+    void leave();
     const char *takeEmpty(uint64_t base, uint32_t number, const BroadcomBCM2712HdmiPort &lit);
     bool mapUnit(uint64_t base, uint32_t number);
     const char *mapPort(uint64_t base);

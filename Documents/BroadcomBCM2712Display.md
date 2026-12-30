@@ -95,6 +95,7 @@ On a C1 chip, with copies, at 1920 x 1080, a copy of what has changed takes abou
 |---|---|
 | `compatible` | `simple-framebuffer` |
 | `device_type` | `display-subsystem`. macOS counts these nodes and looks at so many displays. For a second monitor the driver adds a node itself while macOS runs |
+| `recovery-scale` | For the loader, not for the driver: `1` lets planckBoot draw its mark before macOS Recovery at the normal size |
 | `picture-unit`, `display-blocks`, `display-edid`, `display-edid-1`, `plug-memory` | For a simulator only: places and answers in place of the Pi's own. Leave them out on a Pi |
 
 There is no node for the ports themselves.
@@ -190,6 +191,7 @@ Leave these out every day.
 | A monitor comes | The driver reads its EDID over the cable, waits until macOS has switched off the display of the last one, and then hands the new one over with its modes |
 | macOS chooses another mode | The driver asks the monitor whether it has the signal. Up to 4K at 30 Hz: if not within eight seconds the mode goes off the list, and another one comes. At 4K and 50 or 60 Hz the driver first lights the port again, twice for a mode that is new to the monitor and four times for one that it has shown, and gives the mode up after 13 to 60 seconds. The firmware's mode is never taken away |
 | A monitor forgets that a fast signal is scrambled, as it may when it wakes | The driver lights the port again at once, which tells the monitor again |
+| A monitor still expects the scrambled signal of 4K at 60 Hz when the Pi starts, and shows nothing of the firmware's plain one | The driver tells the monitor at a restart and a shutdown that it ends, and asks at each start, in macOS Recovery too. If that is not enough, a port of its own begins the signal anew. After a crash or a pulled plug the screen stays black until the driver starts, unless the loader tells the monitor before |
 | A mode is lost | One that this monitor has shown comes back by itself, when the monitor wakes or the next time that the display is dark. Any other: unplug the monitor and plug it in again |
 
 **A watchdog has to stand guard.** A read of a port whose clock stands may never come back, and then the whole Pi hangs. So the driver arms the hardware's watchdog right before such reads and takes it back right after them, some four times a second: if a read hangs, the Pi restarts by itself after 15 seconds. It asks whatever watchdog macOS has ([GuardCalls.h](../BroadcomBCM2712Watchdog/GuardCalls.h) is the contract). BroadcomBCM2712Watchdog has the guard, also with `wdt=-1`.
@@ -206,6 +208,8 @@ Leave these out every day.
 
 **With copies** the driver holds what is on the screen a second time, compares each new picture with it and writes only what differs.
 
+**What macOS is told of the monitor** is what the monitor says of itself; only macOS Recovery is not told its size with a firmware's picture of at most 1920 x 1080 that the loader has drawn at the normal size, because it would draw its first page at twice the size.
+
 **In the dark** a port of the driver's own is switched off. With the firmware's picture the signal stays, and the pixels go black, for the sake of OLED monitors.
 
 | File, in `BroadcomBCM2712Display/` | What |
@@ -216,7 +220,7 @@ Leave these out every day.
 | `BroadcomBCM2712HdmiPort.cpp` | A port of the driver's own |
 | `PortWords.hpp`, `PortProgram.hpp`, `PortRunner.hpp` | What a port is told for a mode; in which order; who does it |
 | `PictureFlip.hpp`, `PictureList.hpp`, `PointerList.hpp` | The picture unit's lists |
-| `Monitor.hpp`, `ModeJudge.hpp`, `DataLine.hpp` | What an EDID says; whether a mode is shown; the monitor's two wires |
+| `Monitor.hpp`, `ModeJudge.hpp`, `LeftWord.hpp`, `DataLine.hpp` | What an EDID says; whether a mode is shown; what a monitor still expects from before a restart; the monitor's two wires |
 | `PlugThread.cpp`, `HotPlug.hpp`, `PlugGuard.hpp` | Monitors that come and go; when a port may be read |
 | `Compositor.hpp`, `PointerOverPicture.hpp`, `StraightPicture.hpp`, `OtherPictures.hpp` | Copying; the pointer over the picture; which picture needs no copy; bringing macOS's own pictures up to date if no GPU does |
 | `RecordedStrength.hpp`, `RecordedPointer.hpp` | Numbers that we have only from a recording, see "Sources" |

@@ -40,6 +40,7 @@ public:
         bool hasConsole;                        ///< The kernel's text is on it until endConsole()
         bool isAsBefore = false;                ///< The firmware's screen: its registry says nothing of plugs, modes and the dark, and a picture that macOS takes away stays on it
         bool isSecond = false;                  ///< There is another screen, which macOS takes for the main one
+        uint8_t loadersScale = 0;               ///< Of the firmware's screen: how many pixels a point has in the loader's picture. 0: not known
     };
 
     /// Where to draw: 32 bits a pixel, 0xAARRGGBB. Black also fills what lies between two rows, everything else keeps to the width. Behind the last row's last pixel nobody writes: the memory may end there

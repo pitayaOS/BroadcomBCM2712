@@ -57,6 +57,9 @@ public:
     uintptr_t address() const { return address_; }
     uint8_t memoryType() const { return memoryType_; }
     bool allowsAlignedOnly() const { return isDeviceMemory(memoryType_); }
+    // How many pixels a point has in what the loader has drawn: 1 or 2. 0 if it is not known. The
+    // kernel keeps the loader's word as long as it runs, also when its text ends.
+    uint8_t scale() const { return scale_; }
     Mode mode() const { return modeFor(picture_.width, picture_.height); }
 
     // Whether the kernel can still write into this picture. As long as it can, nobody else
@@ -74,6 +77,7 @@ private:
     uintptr_t address_ = 0;
     FirmwarePicture picture_ = {};
     uint8_t memoryType_ = 0;
+    uint8_t scale_ = 0;
     bool canTextWrite_ = false;
 };
 

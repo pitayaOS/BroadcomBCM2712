@@ -62,6 +62,7 @@ TakeOver FirmwareScreen::takeOver(bool hasText)
             memoryType_ = mapped.type;
         }
     }
+    scale_ = video.v_scale;
     __atomic_store_n(&canTextWrite_, hasText, __ATOMIC_RELEASE);
     return { TakeOverReason::kNone, RecordReason::kNone, 0 };
 }
@@ -69,6 +70,7 @@ TakeOver FirmwareScreen::takeOver(bool hasText)
 void FirmwareScreen::giveBack()
 {
     address_ = 0;
+    scale_ = 0;
     picture_ = {};
     if (map_ != nullptr) {
         map_->release();

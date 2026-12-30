@@ -29,6 +29,7 @@ bool BroadcomBCM2712FirmwareScreen::start(IOService *provider)
     if (!super::start(provider) || !takeScreen()) {
         return false;
     }
+    takeBackWords(provider);                            // first of all, as areOurs() may wait for the graphics driver
     const Display::Arguments given = arguments();
     const bool isOurs = areOurs(provider, given);
     const uint32_t modes = isOurs ? given.modes == 2 ? 2 : 1 : 0, number = _ways.port;
@@ -48,6 +49,11 @@ bool BroadcomBCM2712FirmwareScreen::start(IOService *provider)
     if (isOurs) {                                       // the log has said why
         setProperty("Why the Firmware's Picture", _why[0] != 0 ? _why : "the ports were not as expected");
         _ways = Display::Ways::of(given, false, false, Display::Places::known);
+    }
+    for (uint32_t port = 0; port < 2; port++) {
+        if ((_told >> port & 1) != 0) {
+            BroadcomBCM2712HdmiPort::sayWhatCame(blocks(provider), port);
+        }
     }
     BroadcomBCM2712HdmiPort *const none[2] = {};
     watchPlugs(provider, none, 0);
@@ -124,6 +130,27 @@ bool BroadcomBCM2712FirmwareScreen::areOurs(IOService *provider, const Display::
         Log("every picture is copied: the device tree has no node vram with memory for them");
     }
     return why == nullptr;
+}
+
+/// Whoever shows the picture then, the firmware or this driver: LeftWord.hpp. The wires are known of a D0 only, and nothing is read before the firmware has answered for a clock, as a simulator with a D0's tree has neither.
+/// Of the port itself nothing is touched
+void BroadcomBCM2712FirmwareScreen::takeBackWords(IOService *provider)
+{
+    if (Display::boardFacts(provider).chip != Display::Chip::d0 || !hasClock(provider) || isUnitOfC1(provider)) {
+        return;
+    }
+    _blocks = blocks(provider);
+    _registers.map = mapUnit(provider);
+    for (uint32_t port = 0; port < 2 && _registers.map != nullptr; port++) {
+        const bool isLit = _flip.isOn(port) && !_flip.isEmpty(port);
+        if (!isLit) {
+            continue;
+        }
+        _arePlain[port] = Display::LeftWord::isPlain(_flip.width(port), _flip.height(port));
+        _searches[port].begins(_registers.microseconds());
+        _told |= BroadcomBCM2712HdmiPort::takeBackWord(_blocks, port, _arePlain[port], _searches[port], true) ? 1u << port : 0;
+    }
+    OSSafeReleaseNULL(_registers.map);
 }
 
 /// Only read, and only once the device tree has said that this is a D0. If the unit does not map, whoever takes the ports says so
@@ -344,7 +371,7 @@ BroadcomBCM2712HdmiPort *BroadcomBCM2712FirmwareScreen::makePort(IOService *prov
         return nullptr;
     }
     const char *why = nullptr;
-    BroadcomBCM2712HdmiPort *port = BroadcomBCM2712HdmiPort::make(_screen, _address, _firmware, blocks(provider), _pair, number, isOneOfTwo, _edid, _ways, isOnTrial, lit, &why, number == 1 && !isOneOfTwo && _isAtOne);
+    BroadcomBCM2712HdmiPort *port = BroadcomBCM2712HdmiPort::make(_screen, _address, _firmware, blocks(provider), _pair, number, isOneOfTwo, _edid, _ways, isOnTrial, lit, &why, number == 1 && !isOneOfTwo && _isAtOne, (_told >> number & 1) != 0);
     if (port == nullptr && why != nullptr) {
         noteWhy(why, static_cast<int>(number));
         if (number == 0) {
@@ -613,7 +640,7 @@ void BroadcomBCM2712FirmwareScreen::noteOne(const char *why)
     Log("one picture only: %s", why);
 }
 
-BroadcomBCM2712DisplayPort::Kind BroadcomBCM2712FirmwareScreen::kind() const { return { 0, _keepsPicture, false, true, !_isOneOfTwo }; }
+BroadcomBCM2712DisplayPort::Kind BroadcomBCM2712FirmwareScreen::kind() const { return { 0, _keepsPicture, false, true, !_isOneOfTwo, false, _firmware.scale() }; }
 
 /// A single mode, of the size that the firmware chose: keptTiming(). Of the monitor's EDID only its name and its measures count
 void BroadcomBCM2712FirmwareScreen::copyPlug(Display::Plug &plug)
@@ -741,6 +768,14 @@ bool BroadcomBCM2712FirmwareScreen::mayTurn()
 BroadcomBCM2712DisplayPort::Shown BroadcomBCM2712FirmwareScreen::watch()
 {
     using Change = Display::PictureFlip<PictureUnit>::Change;
+    for (uint32_t port = 0; port < 2; port++) {         // a monitor that slept at the start, where the firmware's picture stays
+        if (_searches[port].asks(_registers.microseconds())) {
+            (void)BroadcomBCM2712HdmiPort::takeBackWord(_blocks, port, _arePlain[port], _searches[port], false);
+        }
+    }
+    if (!_flip.isAdopted() && !_hasLists) {
+        return Shown::right;
+    }
     if (_hasLists) {                                    // a quarter of a second later
         _flip.clear();
         _hasLists = false;

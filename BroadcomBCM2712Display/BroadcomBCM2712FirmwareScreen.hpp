@@ -68,7 +68,7 @@ public:
     bool isRead(uint64_t address) override { return _hasLists || _flip.isRead(address); }
     uint32_t row() const override { return _flip.isAdopted() ? _flip.line((_flip.ports() & 1) != 0 ? 0 : 1) : ~0u; }
     uint32_t late() const override { return _flip.late(); }
-    bool isWatched() const override { return _flip.isAdopted() || _hasLists; }
+    bool isWatched() const override { return _flip.isAdopted() || _hasLists || _searches[0].isOpen() || _searches[1].isOpen(); }
     Shown watch() override;
     void endConsole() override { _firmware.beforePicture(); }
 
@@ -99,9 +99,15 @@ private:
 
     bool _areListsSaid;                         ///< The log has the firmware's lists since a port was refused
 
+    uint32_t _told;                             ///< A bit for each port whose monitor had a word from before the restart: takeBackWords()
+    Display::LeftWord::Search _searches[2];     ///< By the port's number: those that have not said yet what they were told
+    uint64_t _blocks;                           ///< And where the display's blocks begin, for them
+    bool _arePlain[2];                          ///< The firmware's signals, by the pictures' size
+
     char _why[128];                             ///< Why no port is ours, for the registry
 
     bool takeScreen();
+    void takeBackWords(IOService *provider);
     void noteWhy(const char *why, int number = -1);
     static bool isPlayed(IOService *provider);
     bool areOurs(IOService *provider, const Display::Arguments &given);

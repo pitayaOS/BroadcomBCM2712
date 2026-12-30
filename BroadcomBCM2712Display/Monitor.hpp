@@ -428,6 +428,19 @@ struct Monitor {
         modeCount = 1;
     }
 
+    struct Size { uint8_t widthCm, heightCm; };         ///< Both 0: none
+
+    /// What macOS is told of the monitor's size. In macOS Recovery nothing, with a firmware's picture of at most 1920 x 1080 that the loader has drawn at the normal size. The window server draws a monitor of known size at twice the size at first, there with
+    /// 960 x 540 points, and in Recovery that stays until a program asks for the usual mode: the start options would be enlarged. A monitor of unknown size begins with its usual mode. Larger pictures are drawn at
+    /// twice the size anyway or have room enough, and everywhere else programs are to know the true size. `loadersScale`: 1 or 2, or 0 if nobody knows. If the loader draws at twice the size the first page does, too, so
+    /// that nothing jumps. Whatever is not 1 counts as that
+    Size sizeToTell(bool isRecovery, bool isFirmwaresPicture, uint32_t loadersScale) const
+    {
+        const Timing &shown = modes[0].timing;
+        const bool isHidden = isRecovery && isFirmwaresPicture && loadersScale == 1 && shown.h.active <= 1920 && shown.v.active <= 1080;
+        return isHidden ? Size { 0, 0 } : Size { widthCm, heightCm };
+    }
+
     /// A mode that the port could not show after all. The others keep their order, but the monitor's own size still comes first
     void remove(uint32_t which)
     {

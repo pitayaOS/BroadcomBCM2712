@@ -18,6 +18,8 @@ namespace Display {
 
 /// `provider`: the node `screen`. Its parent has the nodes of the chip's other parts
 Board boardFacts(IOService *provider);
+/// Whether macOS runs as Recovery, by the loader's word
+bool isRecovery();
 /// Waits for the driver of the graphics chip, as GraphicsWait says
 Graphics graphicsSays(IOService *provider);
 

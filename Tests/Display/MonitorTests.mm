@@ -552,6 +552,40 @@ Bytes usual4K()
     ExpectList(m, "1920x1080@60");
 }
 
+/// Kept from macOS only in Recovery, with a firmware's picture of at most 1920 x 1080 that the loader has drawn at scale 1. All else that is known of the monitor stays
+- (void)testRecoveryIsNotToldTheSize
+{
+    struct Told { const char *name; bool hasEDID; uint8_t widthCm, heightCm; };
+    const Bytes large = firstBlock({});
+    Bytes none = large, shape = large, damaged = large;
+    none[21] = none[22] = shape[22] = 0;
+    setChecksum(none.data());
+    setChecksum(shape.data());
+    damaged[21] ^= 1;
+    const std::pair<Bytes, Told> monitors[] = { { large, { "a size", true, 60, 34 } }, { none, { "no size", true, 0, 0 } }, { shape, { "a shape", true, 0, 0 } }, { damaged, { "damaged", false, 0, 0 } }, { {}, { "no EDID", false, 0, 0 } } };
+    const struct { uint16_t width, height; bool isLarge; } pictures[] = { { 1024, 768, false }, { 1280, 720, false }, { 1920, 1080, false }, { 1920, 1200, true }, { 2560, 1080, true }, { 3840, 2160, true } };
+    unsigned hidden = 0;
+    for (const auto &[bytes, told] : monitors) {
+        for (const auto &picture : pictures) {
+            for (const bool isRecovery : { false, true }) {
+                for (const bool isFirmwares : { false, true }) {
+                    for (const uint32_t scale : { 0u, 1u, 2u, 255u }) {
+                        Monitor m;
+                        m.readFixed({ { picture.width, 0, 0, 0, false }, { picture.height, 0, 0, 0, false }, 0, 60 << 16 }, bytes.data(), static_cast<uint32_t>(bytes.size()));
+                        const Monitor::Size size = m.sizeToTell(isRecovery, isFirmwares, scale);
+                        const bool isHidden = isRecovery && isFirmwares && !picture.isLarge && scale == 1;
+                        XCTAssert(size.widthCm == (isHidden ? 0 : told.widthCm) && size.heightCm == (isHidden ? 0 : told.heightCm), @"%s, %u x %u, Recovery %d, the firmware's %d, scale %u: %u x %u cm", told.name, picture.width,
+                            picture.height, isRecovery, isFirmwares, scale, size.widthCm, size.heightCm);
+                        XCTAssert(m.hasEDID == told.hasEDID && m.widthCm == told.widthCm && m.heightCm == told.heightCm && (m.maker != 0) == told.hasEDID, @"%s: what is known of it has changed", told.name);
+                        hidden += isHidden && told.widthCm != 0;
+                    }
+                }
+            }
+        }
+    }
+    XCTAssertEqual(hidden, 3u);
+}
+
 /// The two complete examples in CTA-861-G: table 118, whose second block has a serial number behind its timings, and table 137, with HDMI
 - (void)testExamplesOfTheStandard
 {

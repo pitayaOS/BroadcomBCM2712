@@ -134,6 +134,7 @@ private:
     Display::Plug _plug, _newPlug;              ///< As looked at last, and room for the next look. Here and not on a stack: they are large
     Display::Monitor _monitor;                  ///< Its modes: what the monitor and the port can both do, the preferred one first
     DisplayMode _described[Display::Monitor::kMostModes];       ///< The same list for DisplayProperties.h: too large for the stack
+    bool _isRecovery;                           ///< macOS runs as Recovery: Monitor::sizeToTell()
     uint32_t _widthCm;                          ///< Of the monitor, as macOS was told: 0 if nobody knows
     uint32_t _pluggings;                        ///< How many monitors have been noticed so far: PortState's number for this one
     unsigned _retries;                          ///< How often all its modes have been listed again since light() last worked

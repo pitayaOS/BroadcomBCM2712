@@ -16,6 +16,7 @@
 #include <kern/thread_call.h>
 #include <libkern/OSKextLib.h>
 #include <ptrauth.h>
+#include "BoardFacts.hpp"
 #include "BroadcomBCM2712Display.hpp"
 #include "DisplayNumbers.hpp"
 #include "LayerHooks.hpp"
@@ -114,6 +115,7 @@ bool BroadcomBCM2712Display::start(IOService *provider)
         return false;
     }
     _kind = _port->kind();
+    _isRecovery = Display::isRecovery();
     const char *failed = nullptr;
     if (!readArguments()) {
         failed = "no memory";
@@ -400,6 +402,7 @@ DisplayMode BroadcomBCM2712Display::describe(unsigned mode) const
 bool BroadcomBCM2712Display::publishMonitor()
 {
     DisplayMonitor monitor = {};
+    const Display::Monitor::Size size = _monitor.sizeToTell(_isRecovery, _kind.isAsBefore, _kind.loadersScale);
     monitor.hasEDID = _monitor.hasEDID;
     if (_monitor.hasEDID) {
         monitor.maker = _monitor.maker;
@@ -412,8 +415,8 @@ bool BroadcomBCM2712Display::publishMonitor()
         monitor.week = _monitor.week;
         monitor.year = _monitor.year;
         monitor.isModelYear = _monitor.isModelYear;
-        monitor.widthCm = _monitor.widthCm;
-        monitor.heightCm = _monitor.heightCm;
+        monitor.widthCm = size.widthCm;
+        monitor.heightCm = size.heightCm;
     }
     monitor.colorID = frame::kColourNumber;
     monitor.modeCount = _monitor.modeCount;
@@ -421,7 +424,15 @@ bool BroadcomBCM2712Display::publishMonitor()
         _described[i] = describe(i);
     }
     monitor.modes = _described;
-    return displayPropertiesSetMonitor(this, place(), monitor, &_widthCm);
+    if (!displayPropertiesSetMonitor(this, place(), monitor, &_widthCm)) {
+        return false;
+    }
+    if (size.widthCm != _monitor.widthCm) {
+        Log("macOS Recovery is not told the monitor's size, or its first page would be enlarged");
+    } else if (_kind.loadersScale == 2 && _monitor.widthCm != 0 && _monitor.sizeToTell(_isRecovery, _kind.isAsBefore, 1).widthCm == 0) {
+        Log("macOS Recovery is told the monitor's size: the loader's picture is drawn at twice the size, and so is the first page");
+    }
+    return true;
 }
 
 /// The mode that is set. False: the registry took nothing of it, and Apple's class has the size as it was

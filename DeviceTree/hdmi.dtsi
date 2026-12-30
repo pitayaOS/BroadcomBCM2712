@@ -7,6 +7,7 @@
             name = "screen";
             device_type = "display-subsystem";          // macOS counts the nodes with this type before it looks for a display. Without it there is none
             compatible = "simple-framebuffer";
+            recovery-scale = <0x1>;                     // For the loader: planckBoot draws its mark before macOS Recovery at the normal size. The driver does not read it
         };
 
     // A second node, with which macOS's pictures are shown without a copy. Only for a Pi with a D0 chip (never a C1), and then not here but AT THE ROOT of the tree, as `chosen` is. macOS puts the pictures of one display into this memory.

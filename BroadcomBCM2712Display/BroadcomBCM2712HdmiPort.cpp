@@ -7,8 +7,10 @@
 //
 
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOUserClient.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include "BroadcomBCM2712HdmiPort.hpp"
 #include "Compositor.hpp"
 #include "MemoryType.hpp"
@@ -176,7 +178,7 @@ const char *BroadcomBCM2712HdmiPort::World::askMonitor(uint32_t &state, uint32_t
 #pragma mark - The start
 
 BroadcomBCM2712HdmiPort *BroadcomBCM2712HdmiPort::make(const Picture &screen, uint64_t address, screen::FirmwareScreen &firmware, uint64_t base, BroadcomBCM2712PortPair *pair, uint32_t number, bool isOneOfTwo, OSData *edid,
-                                                      const Display::Ways &ways, bool isOnTrial, const BroadcomBCM2712HdmiPort *lit, const char **whyNot, bool isNobodyAtZero)
+                                                      const Display::Ways &ways, bool isOnTrial, const BroadcomBCM2712HdmiPort *lit, const char **whyNot, bool isNobodyAtZero, bool wasTold)
 {
     const char *none = nullptr;
     const char *&said = whyNot != nullptr ? *whyNot : none;
@@ -213,7 +215,7 @@ BroadcomBCM2712HdmiPort *BroadcomBCM2712HdmiPort::make(const Picture &screen, ui
     if (edid != nullptr) {
         edid->retain();
     }
-    if (const char *why = lit != nullptr ? port->takeEmpty(base, number, *lit) : port->take(screen, address, base, number, isNobodyAtZero); why != nullptr) {
+    if (const char *why = lit != nullptr ? port->takeEmpty(base, number, *lit) : port->take(screen, address, base, number, isNobodyAtZero, wasTold); why != nullptr) {
         said = why;
         Log("the port stays as the firmware has set it up: %s", why);
         port->endLists();
@@ -227,6 +229,7 @@ BroadcomBCM2712HdmiPort *BroadcomBCM2712HdmiPort::make(const Picture &screen, ui
         port->release();
         return nullptr;
     }
+    port->_goingDown = registerPrioritySleepWakeInterest(&BroadcomBCM2712HdmiPort::systemSays, port);
     port->askForSound();
     port->offerSound();
     return port;
@@ -273,6 +276,10 @@ bool BroadcomBCM2712HdmiPort::beginTrial()
 
 void BroadcomBCM2712HdmiPort::free()
 {
+    if (_goingDown != nullptr) {
+        _goingDown->remove();                                   // waits until leave() is over, if that runs just now
+        _goingDown = nullptr;
+    }
     if (_loop != nullptr && _timer != nullptr) {
         _timer->cancelTimeout();
         _loop->removeEventSource(_timer);
@@ -294,20 +301,45 @@ void BroadcomBCM2712HdmiPort::free()
         OSSafeReleaseNULL(_pictures[i]);
         OSSafeReleaseNULL(_memory[i]);
     }
-    OSSafeReleaseNULL(_world.functions);
-    OSSafeReleaseNULL(_world.lines);
+    _world.closeWires();
     OSSafeReleaseNULL(_edid);
     OSSafeReleaseNULL(_ourReading);
     OSSafeReleaseNULL(_pair);
     super::free();
 }
 
-bool BroadcomBCM2712HdmiPort::map(PortStep::Block block, uint64_t address, IOByteCount size)
+static IOMemoryMap *mapRegisters(uint64_t address, IOByteCount size)
 {
     IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(address, size, kIODirectionOutIn, nullptr);
-    _world.maps[block] = memory != nullptr ? memory->map(kIOMapInhibitCache) : nullptr;
+    IOMemoryMap *map = memory != nullptr ? memory->map(kIOMapInhibitCache) : nullptr;
     OSSafeReleaseNULL(memory);
+    return map;
+}
+
+bool BroadcomBCM2712HdmiPort::map(PortStep::Block block, uint64_t address, IOByteCount size)
+{
+    _world.maps[block] = mapRegisters(address, size);
     return _world.maps[block] != nullptr;
+}
+
+bool BroadcomBCM2712HdmiPort::World::openWires(uint64_t base)
+{
+    if (base != kBlocks) {
+        maps[PortStep::kNone] = mapRegisters(base + 0x330000, 0x100);
+        standIn = maps[PortStep::kNone] != nullptr ? word(PortStep::kNone, 0) : nullptr;
+        return standIn != nullptr;
+    }
+    functions = mapRegisters(DataLine<const Pins>::kFunctions, 0x20);
+    lines = mapRegisters(DataLine<const Pins>::kLines, 0x40);
+    return true;
+}
+
+void BroadcomBCM2712HdmiPort::World::closeWires()
+{
+    OSSafeReleaseNULL(functions);
+    OSSafeReleaseNULL(lines);
+    OSSafeReleaseNULL(maps[PortStep::kNone]);
+    standIn = nullptr;
 }
 
 /// The picture unit, for this port: what may be read whether the port is on or off
@@ -327,26 +359,11 @@ const char *BroadcomBCM2712HdmiPort::mapPort(uint64_t base)
         !map(PortStep::kShared, base + 0x320000, 0x100)) {
         return "its registers do not map";
     }
-    if (base != kBlocks) {
-        if (!map(PortStep::kNone, base + 0x330000, 0x100)) {
-            return "the test's stand-in does not map";
-        }
-        _world.standIn = _world.word(PortStep::kNone, 0);
-        return nullptr;
-    }
-    const auto pins = [](uint64_t address, IOByteCount size) {      // without them nothing over 340 MHz, and all else as before
-        IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(address, size, kIODirectionOutIn, nullptr);
-        IOMemoryMap *map = memory != nullptr ? memory->map(kIOMapInhibitCache) : nullptr;
-        OSSafeReleaseNULL(memory);
-        return map;
-    };
-    _world.functions = pins(DataLine<const Pins>::kFunctions, 0x20);
-    _world.lines = pins(DataLine<const Pins>::kLines, 0x40);
-    return nullptr;
+    return _world.openWires(base) ? nullptr : "the test's stand-in does not map";
 }
 
 /// Null, or why not. Nothing is written before all has been looked at
-const char *BroadcomBCM2712HdmiPort::take(const Picture &screen, uint64_t address, uint64_t base, uint32_t number, bool isNobodyAtZero)
+const char *BroadcomBCM2712HdmiPort::take(const Picture &screen, uint64_t address, uint64_t base, uint32_t number, bool isNobodyAtZero, bool wasTold)
 {
     if (!mapUnit(base, number)) {
         return "the picture unit does not map";
@@ -416,14 +433,175 @@ const char *BroadcomBCM2712HdmiPort::take(const Picture &screen, uint64_t addres
     }
     Log("port %u is ours, %u x %u at %u Hz as the firmware left it%s", number, _screen.width, _screen.height, _firmwares.rate,
         _isTextOurs ? ", with the kernel's screen in place of the firmware's other picture" : _isAlone ? ", with pictures of its own" : "");
-    if (_world.functions != nullptr && _world.lines != nullptr) {       // only asked, nothing told: whether the way to the monitor is there before a mode needs it
+    const bool hasPins = _world.functions != nullptr && _world.lines != nullptr;
+    if (hasPins) {                                      // only asked, nothing told: whether the way to the monitor is there before a mode needs it
         const Pins pins { _world };
         uint32_t state = 0;
         const auto end = DataLine<const Pins>(pins, number).look(state);
         Log("port %u: the monitor's data line: %s, state 0x%x", number, DataLine<const Pins>::text(end), state);
+    }
+    uint32_t state = 0;
+    lockPort();
+    _search.renews(wasTold);
+    _search.begins(_world.microseconds());
+    const bool isTold = _world.takeBack(_search, true, false, state) || wasTold;        // it may not have answered to takeBackWord(), and does now
+    unlockPort();
+    if (isTold) {
+        mendSignal();
+    }
+    if (hasPins) {
         readAtStart();
     }
     return nullptr;
+}
+
+#pragma mark - What a monitor was told before the restart
+
+/// Asks the monitor, and tells it that the signal is plain if it believes something else: true then. `state`: what it said before. Only at the start there is time to wait for its answer
+bool BroadcomBCM2712HdmiPort::World::takeBack(LeftWord::Search &search, bool isPlain, bool isAtStart, uint32_t &state) const
+{
+    bool isAnswered = isAtStart ? LeftWord::ask(*this, state) : askState(state);
+    bool isLeft = search.finds(isAnswered, state, isPlain, microseconds());
+    if (isAtStart && search.isInDoubt()) {
+        wait(LeftWord::kAgain);
+        isAnswered = askState(state);
+        isLeft = search.finds(isAnswered, state, isPlain, microseconds());
+    }
+    if (isLeft) {
+        const bool isTaken = tellMonitor(false);
+        Log("port %u: the monitor %s, state 0x%x, and %s that this one is plain", number, isAtStart ? "was told of a scrambled signal before the restart" : "still has the word of a scrambled signal", state,
+            isTaken ? "is told now" : "does not take the word");
+    }
+    return isLeft;
+}
+
+bool BroadcomBCM2712HdmiPort::takeBackWord(uint64_t base, uint32_t number, bool isPlain, LeftWord::Search &search, bool isAtStart)
+{
+    World world = {};
+    world.number = number;
+    uint32_t state = 0;
+    const bool isLeft = world.openWires(base) && world.takeBack(search, isPlain, isAtStart, state);
+    world.closeWires();
+    return isLeft;
+}
+
+void BroadcomBCM2712HdmiPort::sayWhatCame(uint64_t base, uint32_t number)
+{
+    World world = {};
+    world.number = number;
+    uint32_t state = 0;
+    const bool hasSignal = world.openWires(base) && LeftWord::hasSignal(world, LeftWord::kForWord, state);
+    Log("port %u: the monitor %s, state 0x%x", number, hasSignal ? "has the firmware's signal now" : "does not have the firmware's signal, which stays as it is", state);
+    world.closeWires();
+}
+
+/// The port runs as the firmware left it, and its monitor's word has just been taken back. If that alone does not bring the picture the signal is begun anew, once
+void BroadcomBCM2712HdmiPort::mendSignal()
+{
+    uint32_t state = 0;
+    lockPort();
+    bool hasSignal = LeftWord::hasSignal(_world, LeftWord::kForWord, state);
+    if (!hasSignal) {
+        Log("port %u: the monitor does not have the signal, state 0x%x: the same mode is begun anew", _place.number, state);
+        hasSignal = beginAnew(LeftWord::isTold(state)) && LeftWord::hasSignal(_world, LeftWord::kForSignal, state);
+    }
+    Log("port %u: the monitor %s the firmware's mode, state 0x%x", _place.number, hasSignal ? "has" : "does not have", state);
+    unlockPort();
+}
+
+/// While a plain signal runs: a monitor that did not answer before may have such a word, too. What it did not understand begins anew at once, as nobody waits here with the framebuffer's gate closed. In the firmware's mode that
+/// is done here, as the kernel's text stays then, also while it waits for macOS's first picture. The pair is locked
+BroadcomBCM2712DisplayPort::Shown BroadcomBCM2712HdmiPort::searchWord()
+{
+    uint32_t state = 0;
+    if (!_world.takeBack(_search, true, false, state) || ModeJudge::isLocked(state)) {
+        return Shown::right;
+    }
+    if (!_isFirmwares) {
+        endSignal();
+        _isLit = false;
+        _world.wait(LeftWord::kDark);                           // the framebuffer lights it at once
+        return Shown::lost;
+    }
+    (void)beginAnew(false);
+    return _isLit ? Shown::right : Shown::lost;
+}
+
+/// The firmware's mode once more, with the list that the port has: so the same picture, whoever draws in it. `tellsAgain`: the monitor has not taken the word, and is told in the dark, as HDMI 2.0 has it. Nothing is switched off
+/// if it is not certain that it can be switched on. The pair is locked
+bool BroadcomBCM2712HdmiPort::beginAnew(bool tellsAgain)
+{
+    const Timing *timing = nullptr;
+    const auto apart = [this](const Timing &t) { return t.clock > _firmwares.rate ? t.clock - _firmwares.rate : _firmwares.rate - t.clock; };
+    for (const TimingOfCodes &row : Tables::kShortCodes) {
+        if (_firmwares.is(row.timing) && (timing == nullptr || apart(row.timing) < apart(*timing))) {        // 60 and 59.94 Hz lie closer together than is() looks
+            timing = &row.timing;
+        }
+    }
+    if (timing == nullptr) {
+        Log("port %u: the firmware's mode is none that is known: it stays as it is", _place.number);
+        return false;
+    }
+    const PortMode mode = PortMode::of(*timing, kRGB8);
+    if (!_settings.areFor(mode.rate()) || _world.setClock(blockClock(mode.rate())) != ClockAnswer::yes) {
+        Log("port %u: nobody gives its clock: the signal stays as it is", _place.number);
+        return false;
+    }
+    const uint32_t list = _world.read(PortStep::kUnit, _place.unit(0x110));
+    const bool wasUp = _isUp;                                   // macOS has the mode already, and sound perhaps
+    _isScrambled = tellsAgain;                                  // as endSignal() goes by that
+    endSignal();
+    _isScrambled = false;
+    _world.wait(LeftWord::kDark);
+    const auto end = PortRunner<World>(_world).light(_place, mode, list, _settings);
+    _pair->needs(_place.number, blockClock(mode.rate()));
+    if (end != PortRunner<World>::End::done) {
+        Log("port %u: the signal does not come again: %s", _place.number, PortRunner<World>::text(end));
+        endSignal();
+        _isLit = false;                                         // so that macOS's first mode is lit whole, also this one
+        return false;
+    }
+    _firmwares = PortNow::of(_world);
+    if (wasUp) {
+        _isUp = true;
+        soundAgain();
+    }
+    return true;
+}
+
+#pragma mark - The way down
+
+/// To whoever has asked for it the kernel says that it restarts or switches off, by command or by the power button, after the last disk is unmounted: IOPMrootDomain::handlePlatformHaltRestart(). In a panic nobody is told
+IOReturn BroadcomBCM2712HdmiPort::systemSays(void *target, void *, UInt32 message, IOService *, void *, vm_size_t)
+{
+    if (message == kIOMessageSystemWillRestart || message == kIOMessageSystemWillPowerOff) {
+        static_cast<BroadcomBCM2712HdmiPort *>(target)->leave();
+    }
+    return kIOReturnSuccess;
+}
+
+/// A monitor may keep its word until the next start, whose signal is a plain one: so a scrambled signal ends here, and the word with it, by the steps of every other dark. Without the framebuffer's gate, and only if the pair's
+/// lock can be had soon: a thread that hangs may have either. What is not done here the next start does
+void BroadcomBCM2712HdmiPort::leave()
+{
+    constexpr uint32_t kMost = 1'000'000;                       // microseconds
+    __c11_atomic_store(&_isLeaving, true, __ATOMIC_RELEASE);
+    for (const uint64_t since = _world.microseconds(); !_pair->tryLock();) {
+        if (_world.microseconds() - since >= kMost) {
+            Log("port %u: macOS goes down, and somebody is at the ports: the monitor is not told", _place.number);
+            return;
+        }
+        IOSleep(10);
+    }
+    const bool isTold = _isLit && _isScrambled && !_isLeft;
+    if (isTold) {
+        endSignal();
+        _isLit = _isScrambled = false;
+    }
+    unlockPort();
+    if (isTold) {
+        Log("port %u: macOS goes down, and the scrambled signal ends here", _place.number);
+    }
 }
 
 /// What the monitor says of itself, by our own reading, before macOS hears of it: the firmware leaves something out (EDIDJudge.hpp), and else it would be missing until the next plugging. It takes some 20 ms for each block, twice
@@ -754,6 +932,7 @@ void BroadcomBCM2712HdmiPort::plug(bool isAsRead)
 {
     OSData *edid = isAsRead && _readBytes != 0 ? OSData::withBytes(_read, _readBytes) : nullptr, *old = nullptr;
     _pair->clockIsAskedAgain();
+    _search.renews();
     IOLockLock(_lock);
     if (edid != nullptr) {                                      // no memory: the one from before, as if nobody had answered
         old = _edid;
@@ -869,6 +1048,11 @@ BroadcomBCM2712DisplayPort::Shown BroadcomBCM2712HdmiPort::judge()
     if (!_isLit) {
         offerAgain(now);
         return Shown::right;
+    }
+    if (!_isScrambled && _search.asks(now)) {
+        if (const Shown shown = searchWord(); shown != Shown::right) {
+            return shown;
+        }
     }
     uint32_t state = 0;
     if (isDoubted) {                                            // it was gone for a moment, and may have forgotten that the signal is scrambled
@@ -994,6 +1178,10 @@ IOReturn BroadcomBCM2712HdmiPort::light(const Timing &timing, Form form, bool is
         Compositor::Screen { pixels(i), _shown.width, _shown.height, _shown.rowBytes }.black();
     }
     lockPort();                                                 // from here on, as the place in the row buffer is chosen by the other port's
+    if (__c11_atomic_load(&_isLeaving, __ATOMIC_ACQUIRE)) {
+        unlockPort();
+        return kIOReturnNotReady;
+    }
     if (const auto why = _flip.begin(_place.number, _addresses[0], _addresses[1], _shown.width, _shown.height, _shown.rowBytes, _addresses[2]); why != PictureFlip<Unit>::Refusal::none) {
         unlockPort();
         Log("port %u: %s", _place.number, _flip.text(why));
@@ -1009,9 +1197,10 @@ IOReturn BroadcomBCM2712HdmiPort::light(const Timing &timing, Form form, bool is
         _flip.runs(_place.number);
         soundAgain();
     }
-    unlockPort();
-    _isLit = true;                                              // also if it stopped on the way: then darken() has something to do
+    _isLit = true;                                              // also if it stopped on the way: then darken() has something to do. With the lock, as leave() goes by these two
     _isScrambled = isScrambled(mode.rate());
+    _isScrambled ? _search.ends() : _search.begins(_world.microseconds());      // of a plain signal nobody tells the monitor else
+    unlockPort();
     _drawn = 0;
     _isWritten = true;
     const bool wasUnanswered = _isUnanswered;
@@ -1073,6 +1262,7 @@ void BroadcomBCM2712HdmiPort::darken()
     }
     lockPort();
     const auto end = endSignal();
+    _isLit = _isScrambled = false;
     unlockPort();
     if (_isFirmwares) {                                         // the other monitor may show the same pictures, with our lists or the firmware's, and nobody draws there now
         for (uint32_t i = 0; i < _count; i++) {
@@ -1082,7 +1272,6 @@ void BroadcomBCM2712HdmiPort::darken()
     if (end != PortRunner<World>::End::done) {
         Log("port %u was not switched off: %s", _place.number, PortRunner<World>::text(end));
     }
-    _isLit = _isScrambled = false;
     _judge.ends(_world.microseconds());
 }
 
@@ -1268,6 +1457,9 @@ BroadcomBCM2712DisplayPort::Shown BroadcomBCM2712HdmiPort::watch()
     if (_hasLists) {                                            // a quarter of a second later
         _flip.clear();
         _hasLists = false;
+        return Shown::right;
+    }
+    if (__c11_atomic_load(&_isLeaving, __ATOMIC_ACQUIRE)) {      // a dark port is right then, and nothing is lit anew
         return Shown::right;
     }
     if (!_pair->tryLock()) {                                    // the other port is being switched, and its list may be half there: in a quarter of a second

@@ -527,7 +527,7 @@
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
         "MODULE_NAME": "io.xcr.BroadcomBCM2712Display",
-        "MODULE_VERSION": "1.0.0d47",
+        "MODULE_VERSION": "1.0.0d49",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
