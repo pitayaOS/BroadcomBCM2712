@@ -17,6 +17,11 @@ What the drivers know about the hardware comes from the documents and sources be
 | [NetBSD](https://www.netbsd.org): `bcm2835_pmwdog.c` | BSD-2-Clause, Copyright (c) 2012, 2016 The NetBSD Foundation, Inc. | The same |
 | [EDK2](https://github.com/tianocore/edk2-platforms): `Bcm2836.h` | BSD-2-Clause-Patent, Copyright (c) 2019, ARM Limited; 2017, Andrei Warkentin; 2016, Linaro Limited | The same, to compare |
 | Linux: the binding `brcm,bcm7271-uart.yaml` | GPL-2.0-only OR BSD-2-Clause, used under BSD-2-Clause | That this port is based on an 8250 |
+| OpenBSD, `sys/dev/sdmmc`: `sdhcreg.h`, `sdhc.c`, `sdmmcreg.h`, `sdmmc_mem.c` | ISC, Copyright (c) 2006 Uwe Stuehler | The SD host's registers, the card's commands and answers |
+| FreeBSD 14.2, `sys/dev/sdhci` and `sys/dev/mmc`: `sdhci.c`, `sdhci.h`, `mmc.c`, `mmcreg.h`, `mmc_subr.c`, `mmcsd.c` | BSD-2-Clause, Copyright (c) 2008 Alexander Motin; 2017 Marius Strobl; 2006 Bernd Walter; 2006 M. Warner Losh | The same; the modes at 1.8 V, and how the host is tuned to them |
+| EDK2: `SdMmcPciHci.c`, `SdMmcPciHci.h`, `SdDevice.c`; `MmcIdentification.c`, `MmcBlockIo.c` | BSD-2-Clause-Patent, Copyright (c) 2015-2020, Intel Corporation; 2018-2019, NVIDIA Corporation; 2011-2020, ARM Limited | The same, to compare; that each block of the tuning has to be read |
+| EDK2's port to the Raspberry Pi 5: `BrcmStbSdhciDxe.h`, `BrcmStbSdhciDxe.c`, `Bcm2712.h`, `Bcm2712GpioLib.c`, `Peripherals.c` | BSD-2-Clause-Patent, Copyright (c) 2023, Mario Bălănică | Where the SD host and the slot's pins are, and what is Broadcom's own there |
+| Apple's IOStorageFamily and xnu, as published | APSL 2.0, read for facts | What macOS asks of a disk's driver, and in which order |
 | The Raspberry Pi 5's device tree, as its firmware hands it to a kernel | read as a description of the board | Addresses, interrupts, clocks, pulls |
 | Raspberry Pi: the [documentation of its computers](https://www.raspberrypi.com/documentation/computers/), the firmware's wiki, "Mailbox property interface" | documents | Clocks, throttling, the firmware's tags, the bootloader's settings |
 | [HM](https://vcgit.hhi.fraunhofer.de/jvet/HM), the reference software of H.265: `ContextModel.cpp`, `TDecSbac.cpp`, `TDecCAVLC.cpp`, `ContextTables.h` | BSD-3-Clause, Copyright (c) 2010-2026, ITU/ISO/IEC | How the context variables start, and the 462 start values, to compare |
@@ -33,6 +38,7 @@ What the drivers know about the hardware comes from the documents and sources be
 | `BroadcomBCM2712PCIe/ConfigSpace.hpp` | EDK2: how configuration space is reached |
 | `BroadcomBCM2712GPIO/WirelessPins.hpp` | `pinctrl`; OpenBSD |
 | `BroadcomBCM2712UART/UART.hpp` | OpenBSD, FreeBSD |
+| `BroadcomBCM2712SDHCI/SDHost.hpp`, `SDTypes.hpp`, `SDDriver.cpp` | OpenBSD, FreeBSD, EDK2: registers, commands, limits. No file was followed as a whole |
 | `BroadcomBCM2712Watchdog/WatchdogHardware.h` | FreeBSD, NetBSD, EDK2 |
 | `BroadcomBCM2712Mailbox/Mailbox.hpp` | `vcgencmd`; EDK2 |
 | `BroadcomBCM2712Mailbox/BootloaderFilter.hpp` | Raspberry Pi's documentation: the bootloader's keys and the filters in brackets |

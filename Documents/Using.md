@@ -40,6 +40,7 @@ With a macOS that runs go one step at a time. For each, make `macos.img` anew, c
 3. `BroadcomBCM2712GPIO`, then `BroadcomBCM2712UART`. planckBoot puts the right `pin-layout` into the tree of DeviceTrees; in a tree of your own write `c0` or `d0`.
 4. `BroadcomBCM2712Display`. It needs no boot argument. Keep a way to go back to the collection before without a screen. Then `BroadcomBCM2712Sound`. For a D0 chip macOS's tree has to have [`sound`](BroadcomBCM2712Sound.md#the-node) and, only with planckBoot, [`vram`](BroadcomBCM2712Display.md#the-nodes).
 5. `BroadcomBCM2712IOMMU` and `BroadcomBCM2712HEVC` together, after their helper is installed. They need no boot argument: the decoder is touched only when macOS is up and the helper has come. [BroadcomBCM2712HEVC](BroadcomBCM2712HEVC.md) says how to look first.
+6. `BroadcomBCM2712SDHCI`, if you want to use the SD card slot. **With `cards = "all"` in its node macOS can change and erase every card in the slot,** also one with a boot loader or a Linux; without it cards are only read. [BroadcomBCM2712SDHCI](BroadcomBCM2712SDHCI.md) says more.
 
 ## Boot arguments
 
@@ -68,7 +69,8 @@ planckBoot puts arguments into `macos.img` when `pack.py` makes it: `--add-macos
 ## What does not work
 
 - Sleep of the system.
-- The SD card, films in other formats than HEVC in hardware, and the green status light: there is no driver for them here.
+- Films in other formats than HEVC in hardware, and the green status light: there is no driver for them here.
+- macOS on an SD card. The card slot is for cards beside a macOS on an NVMe drive.
 - What a single driver cannot do is on its page.
 
 ## The log
@@ -97,7 +99,7 @@ Each line begins with the kext's name. These boot arguments are for looking for 
 
 ```
 Tools/build.sh                  # every kext and the helper
-Tools/build.sh PCIe             # one: Clocks, Display, GPIO, HEVC, IOMMU, Mailbox, NVMe, PCIe, Sound, UART or Watchdog
+Tools/build.sh PCIe             # one: Clocks, Display, GPIO, HEVC, IOMMU, Mailbox, NVMe, PCIe, SDHCI, Sound, UART or Watchdog
 Tools/build.sh test             # the unit tests, which run on the Mac and load no kext; or of one driver: test PCIe
 ```
 

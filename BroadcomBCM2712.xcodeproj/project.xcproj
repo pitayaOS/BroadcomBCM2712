@@ -134,6 +134,21 @@
     },
     {
       "kind": "folder",
+      "path": "BroadcomBCM2712SDHCI",
+      "target-membership": [
+        "BroadcomBCM2712SDHCI"
+      ],
+      "membership-exceptions": [
+        {
+          "target": "BroadcomBCM2712SDHCI",
+          "exclusions": [
+            "Info.plist"
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "folder",
       "path": "BroadcomBCM2712UART",
       "target-membership": [
         "BroadcomBCM2712UART"
@@ -260,6 +275,13 @@
           "path": "Tests/PCIe",
           "target-membership": [
             "ConfigSpaceTests"
+          ]
+        },
+        {
+          "kind": "folder",
+          "path": "Tests/SDHCI",
+          "target-membership": [
+            "SDHostTests"
           ]
         },
         {
@@ -396,8 +418,20 @@
           "index": false
         },
         {
+          "path": "<PRODUCTS>/BroadcomBCM2712SDHCI.kext",
+          "id": "D7FE5C0230DE00000083ADEE",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
           "path": "<PRODUCTS>/BroadcomBCM2712UART.kext",
           "id": "D7FE4F0230D80B000083ADEE",
+          "type": "wrapper.cfbundle",
+          "index": false
+        },
+        {
+          "path": "<PRODUCTS>/SDHostTests.xctest",
+          "id": "D7FE5C0430DE00000083ADEE",
           "type": "wrapper.cfbundle",
           "index": false
         },
@@ -985,6 +1019,60 @@
       }
     },
     {
+      "name": "BroadcomBCM2712SDHCI",
+      "id": "D7FE5C0130DE00000083ADEE",
+      "product": "Products/BroadcomBCM2712SDHCI.kext",
+      "product-type": "kernel-extension",
+      "build-phases": [
+        "headers",
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Check the instructions",
+          "input-paths": [
+            "$(SHARED_TOOLS)/check_kext.py",
+            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
+          ],
+          "output-paths": [
+            "$(DERIVED_FILE_DIR)/checked"
+          ],
+          "shell": "/bin/sh",
+          "script": "if [ -f \"$SHARED_TOOLS/check_kext.py\" ]; then exec /usr/bin/python3 \"$SHARED_TOOLS/check_kext.py\" \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\" \"$DERIVED_FILE_DIR/checked\"; fi\necho \"warning: no ../Shared: the instructions are not checked\"\n"
+        }
+      ],
+      "build-settings": {
+        "ARCHS": "arm64e",
+        "CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER": "NO",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "BroadcomBCM2712SDHCI/Info.plist",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
+        "MACOSX_DEPLOYMENT_TARGET": "26.6",
+        "MARKETING_VERSION": "1.0",
+        "MODULE_NAME": "io.xcr.BroadcomBCM2712SDHCI",
+        "MODULE_START": "0",
+        "MODULE_STOP": "0",
+        "MODULE_VERSION": "1.0.0d16",
+        "OTHER_CFLAGS": [
+          "$(inherited)",
+          "-mcpu=apple-a12",
+          "-mgeneral-regs-only"
+        ],
+        "OTHER_CPLUSPLUSFLAGS": "$(OTHER_CFLAGS)",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712SDHCI",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "RUN_CLANG_STATIC_ANALYZER": "YES",
+        "SHARED_TOOLS": "$(SRCROOT)/../Shared",
+        "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "WRAPPER_EXTENSION": "kext"
+      }
+    },
+    {
       "name": "BroadcomBCM2712UART",
       "id": "D7FE4F0130D80B000083ADEE",
       "product": "Products/BroadcomBCM2712UART.kext",
@@ -1036,6 +1124,24 @@
         "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
         "SWIFT_EMIT_LOC_STRINGS": "YES",
         "WRAPPER_EXTENSION": "kext"
+      }
+    },
+    {
+      "name": "SDHostTests",
+      "id": "D7FE5C0330DE00000083ADEE",
+      "product": "Products/SDHostTests.xctest",
+      "product-type": "bundle.unit-test",
+      "build-phases": [
+        "compile-sources",
+        "frameworks"
+      ],
+      "build-settings": {
+        "CODE_SIGN_IDENTITY": "-",
+        "CODE_SIGN_STYLE": "Manual",
+        "DEVELOPMENT_TEAM": "",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.SDHostTests",
+        "PRODUCT_NAME": "$(TARGET_NAME)"
       }
     },
     {

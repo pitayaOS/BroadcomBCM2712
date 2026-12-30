@@ -98,6 +98,20 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE5C0130DE00000083ADEE"
+               BuildableName = "BroadcomBCM2712SDHCI.kext"
+               BlueprintName = "BroadcomBCM2712SDHCI"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "D7FE4F0130D80B000083ADEE"
                BuildableName = "BroadcomBCM2712UART.kext"
                BlueprintName = "BroadcomBCM2712UART"
@@ -243,6 +257,16 @@
                BlueprintIdentifier = "D7FE500330D90A000083ADEE"
                BuildableName = "MailboxTests.xctest"
                BlueprintName = "MailboxTests"
+               ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D7FE5C0330DE00000083ADEE"
+               BuildableName = "SDHostTests.xctest"
+               BlueprintName = "SDHostTests"
                ReferencedContainer = "container:BroadcomBCM2712.xcodeproj">
             </BuildableReference>
          </TestableReference>
