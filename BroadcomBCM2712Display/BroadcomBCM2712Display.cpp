@@ -5,7 +5,7 @@
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
 //
-//  Which of these methods Apple's class calls during a swap, and in which order, is taken from the machine code of IOMobileGraphicsFamily in the Kernel Debug Kit for macOS 26.5.
+//  Which of these methods Apple's class calls during a swap, and in which order, is taken from the machine code of IOMobileGraphicsFamily in the Kernel Debug Kits for macOS 26.5 and 27.3.1.
 //
 
 #include <IOKit/IOLib.h>
@@ -398,7 +398,7 @@ DisplayMode BroadcomBCM2712Display::describe(unsigned mode) const
     return { frame::numberOfMode(mode), { t.h.active, t.h.front, t.h.sync, t.h.back, t.h.isPositive }, { t.v.active, t.v.front, t.v.sync, t.v.back, t.v.isPositive }, t.clock, t.rate, _monitor.modes[mode].isPreferred };
 }
 
-/// False if there is no memory for it: then nothing of the monitor is there, and macOS is not told of it
+/// False if there is no memory for it: then nothing of the monitor is there, and macOS is not told of it. What tells it is hotPlug_notify() alone, also in 27.3.1: why no messageClients(), see Documents/BroadcomBCM2712Display.md
 bool BroadcomBCM2712Display::publishMonitor()
 {
     DisplayMonitor monitor = {};
@@ -1582,7 +1582,7 @@ const Compositor::Image *BroadcomBCM2712Display::pointer()
 #pragma mark - What Apple's class asks for during a swap
 
 // Whose pictures are prepared, and by whom. Apple's class would prepare each one in swap_layer_map() and complete it when another takes its place, in surface_layer_unmap(). We prepare only what we read, and for as long as we
-// do (viewCached(), keepStraight()), so both do nothing here. Two ways of the class do not ask us, though (read in 26.5):
+// do (viewCached(), keepStraight()), so both do nothing here. Two ways of the class do not ask us, though (read in 26.5 and 27.3.1):
 // - A swap that it gives up, swap_complete_gated(false), goes to its own surface_unmap() directly, which completes the picture. If nobody has prepared it the kernel stops ("Assertion failed: _wireCount"), at a
 //   waking, for example, when WindowServer waits until nothing is queued; or, if it is one that we read just then, our own is taken away. prepareForGivingUp() gives the class what it takes. The GPU's driver has
 //   descriptors of its own for the same pages, so his are never touched

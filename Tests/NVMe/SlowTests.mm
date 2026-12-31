@@ -119,6 +119,7 @@ static constexpr uint64_t kMs = 1000000;
     XCTAssertEqual(NVMe::restsIn(table, 5, 2099 * kMs), 3u);
     XCTAssertEqual(NVMe::restsIn(table, 5, 2100 * kMs), 4u);
     table[4] = 0 << 8 | 3 << 3;                                                             // a table that leads round and round must not hold anybody
+    XCTAssertEqual(NVMe::restsIn(table, 6, 20100 * kMs), 4u);                               // six steps; with more of them the time runs out in state 3
     XCTAssertLessThan(NVMe::restsIn(table, 5, ~0ull), 5u);
     table[31] = 0 << 8 | 1 << 3;
     table[0] = 0 << 8 | 31 << 3;                                                            // a state that is not there

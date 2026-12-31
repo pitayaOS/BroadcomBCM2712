@@ -4,11 +4,12 @@
 // What a display writes into Apple's object about itself, and what macOS wants
 // of it: power, the size of the picture, dots per inch. Needs no kernel header.
 //
-// Rests on these facts of IOMobileFramebufferLegacy (macOS 26.5 and 26.7.5):
+// Rests on these facts of IOMobileFramebufferLegacy (macOS 26.5, 26.7.5
+// and 27.3.1):
 // - start() clears the byte 0x8c, then calls start_hardware(), and registers
 //   the service before it returns, so programs may call from then on;
-// - do_power_state_change_action_gated() writes the words 0x191c and 0x1920 and
-//   calls the hook for power, with the gate closed;
+// - do_power_state_change_action_gated() writes PowerFromSystem and
+//   PowerFromPrograms and calls the hook for power, with the gate closed;
 // - swap_submit() and get_display_size() read width and height without the gate.
 #pragma once
 

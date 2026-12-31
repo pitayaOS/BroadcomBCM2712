@@ -66,7 +66,7 @@ On a C1 chip, with copies, at 1920 x 1080, a copy of what has changed takes abou
 
 ## What you need
 
-- **macOS 26.5 (25F71) or 26.7.5 (25G450), and no other.** Apple publishes no headers for these classes. The declarations here fit these two versions, and the driver also uses fields inside Apple's objects. **It does not check the version:** with another one macOS may panic.
+- **macOS 26.5 (25F71), 26.7.5 (25G450) or, experimental, 27.3.1 (26C91), and no other.** Apple publishes no headers for these classes. The declarations here fit these versions, and the driver also uses fields inside Apple's objects. 27.3.1 needs a kext of its own: `MACOS=27 Tools/build.sh Display` builds it. **It does not check the version:** with another one macOS may panic.
 - **A loader that hands over the firmware's picture** in `boot_args`, `Video`: physical address, width, height, bytes a row, 32 bits a pixel. Without it the log says `the firmware has left no screen for us: ...` with the reason, and there is no display. The picture should lie inside `dram-base` and `dram-size` of `chosen`, or the kernel gives it a slower kind of memory, and it must lie outside the memory that macOS is given.
   For the driver's own ports it has to be the one that the firmware shows, not scaled, in a mode of up to 202.5 MHz, such as 1920 x 1080 at 60 Hz. [planckBoot](https://github.com/pitayaOS/planckBoot) hands over the firmware's picture as it finds it.
 - **The nodes** below. For the driver's own ports the tree also has to say which chip it is.
@@ -224,8 +224,10 @@ Leave these out every day.
 | `PlugThread.cpp`, `HotPlug.hpp`, `PlugGuard.hpp` | Monitors that come and go; when a port may be read |
 | `Compositor.hpp`, `PointerOverPicture.hpp`, `StraightPicture.hpp`, `OtherPictures.hpp` | Copying; the pointer over the picture; which picture needs no copy; bringing macOS's own pictures up to date if no GPU does |
 | `RecordedStrength.hpp`, `RecordedPointer.hpp` | Numbers that we have only from a recording, see "Sources" |
-| `IOMobileFramebuffer.hpp`, `AppleSurface.hpp` | Declarations of Apple's classes. The first is generated: do not edit |
-| `ApplePlaces.hpp`, `AppleState.hpp` | The fields inside Apple's objects that have no method, each with the function of Apple's that shows it; what the driver writes there |
+| `AppleSystem.hpp` | For which macOS the driver is built |
+| `IOMobileFramebuffer.hpp`, `AppleSurface.hpp` | Declarations of Apple's classes |
+| `ApplePlaces.hpp`, `AppleState.hpp` | The fields inside Apple's objects that have no method; what the driver writes there |
+| `BroadcomBCM2712Display/macOS26/IOMobileFramebuffer.hpp`, `Places.hpp`, `ReportPlaces.hpp`, `SwapPlaces.hpp` | The same for macOS 26.5 and 26.7.5: the classes, generated, so do not edit; and each field with the function of Apple's that shows it. `macOS27` has those for 27.3.1 |
 | `DisplayNumbers.hpp`, `LayerHooks.hpp` | The numbers of modes and colour, and what programs get for an answer; which surfaces a swap may bring |
 | `BroadcomBCM2712Display/Swaps/NextSwap.hpp`, `Seen.hpp`, `SimpleCourse.hpp` | Which of macOS's swaps is next; whether a picture has to be read again; how swaps are shown one after the other. The other files in that folder belong to these |
 
@@ -305,6 +307,6 @@ Those for sound are in the folder `BroadcomBCM2712Sound`, see [its page](Broadco
 | How that line is spoken | The I2C specification; VESA's E-DDC | Documents |
 | Which interrupt lines say "plugged in" and "pulled out" | The Pi 5's device tree, as a description of the board | Only facts |
 | Keys and numbers in `DisplayProperties.cpp` | IOAVFamily and AppleParavirtGPUIOGPUFamily in the Kernel Debug Kit for macOS 26.5, as seen in the binaries; `IOGraphicsTypes.h` in Apple's SDK; IEC 61966-2-1 for the colours | Nothing was copied |
-| Names, order and sizes of Apple's classes, and fields in their objects | IOMobileGraphicsFamily, IOSurface and AppleParavirtGPUIOGPUFamily in the Kernel Debug Kit for macOS 26.5, as seen in the binaries | Declarations and offsets only |
+| Names, order and sizes of Apple's classes, and fields in their objects | IOMobileGraphicsFamily, IOSurface and AppleParavirtGPUIOGPUFamily in the Kernel Debug Kits for macOS 26.5 and 27.3.1, as seen in the binaries | Declarations and offsets only |
 | How a picture goes through Apple's class | IOMobileGraphicsFamily, AppleParavirtGPUIOGPUFamily and AppleMobileDispH13G-DFR in the same kit, as seen in the binaries; Apple's published [XNU](https://github.com/apple-oss-distributions/xnu) for the kernel's side | Nothing was copied |
 | What macOS asks of a display, and when | The programs of macOS 26.5: read, and watched while they run | - |

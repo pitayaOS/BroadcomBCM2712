@@ -69,7 +69,7 @@ The log has `BCM2712 watchdog, started for the kernel only, as no boot argument 
 
 ## Known limits
 
-- For macOS 26.5 (25F71) and 26.7.5 (25G450) only: Apple publishes no header for its class, and the driver does not check the version. With another one macOS may panic.
+- For macOS 26.5 (25F71), 26.7.5 (25G450) and 27.3.1 (26C91) only: Apple publishes no header for its class, and the driver does not check the version. With another one macOS may panic. On 27.3.1 it is experimental.
 - After a standstill of the kernel's timers of more than 12 to 16 seconds the watchdog restarts the board, also if they would have gone on by themselves. One core that is held up for so long can be enough. One such standstill is known, of some 40 seconds under heavy work for the GPU, with the watchdog off; its cause is not known.
 - If only one of the four cores hangs, the driver may go on on another, and the hardware does not restart the board.
 - `ResetStatus` in the registry is what the block says about the last restart. The Pi's firmware clears it before a kernel starts, so it is 0 as a rule.

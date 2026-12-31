@@ -28,7 +28,7 @@ For a drive you also need [BroadcomBCM2712NVMe](BroadcomBCM2712NVMe.md). **Never
 
 ## What you need
 
-- **macOS 26.5 (25F71) or 26.7.5 (25G450), and no other.** Apple publishes no header for `IOPCIHostBridge`; the one here fits these two versions. **The driver does not check the version:** with another one macOS may panic at the start.
+- **macOS 26.5 (25F71), 26.7.5 (25G450) or, experimental, 27.3.1 (26C91), and no other.** Apple publishes no header for `IOPCIHostBridge`; the one here fits these versions, and one kext serves them all. **The driver does not check the version:** with another one macOS may panic at the start.
 - **A loader that gives XNU its usual boot arguments** (revision 2, version 2). The driver reads the place of the kernel's memory there, and in `/chosen/low-memory` if the loader has given the kernel a second piece below it (start and length, 64 bits each). Without a clear answer it does not start.
 - **A kernel collection in which this kext can link to IOPCIFamily's `IOPCIHostBridge`.** Apple does not offer that class to other kexts, so `kmutil` does not link it by itself. [Tools/collection.sh](KernelCollection.md) makes such a collection, and the page says how.
 
@@ -89,5 +89,5 @@ Tools/build.sh test PCIe        # the unit tests, on a Mac
 | The controller's registers, and the order of its start | EDK2 for the Raspberry Pi 5, [worproject/edk2-platforms](https://github.com/worproject/edk2-platforms/tree/8e1779b538bcc1e6dc68d7df625394f933651d7a/Silicon/Broadcom/Bcm27xx): `Bcm2712Pcie.h`, `Bcm2712PciHostBridge.c`, `PciSegmentLib.c` | BSD-2-Clause-Patent |
 | The link's registers, its errors, training it again | *PCI Express Base Specification* | - |
 | How Apple's bridge classes work together | Apple's IOPCIFamily-726.0.5, read; nothing copied | APSL |
-| Names, order and size of `IOPCIHostBridge` | The binaries of Apple's Kernel Debug Kit for 26.5 | - |
+| Names, order and size of `IOPCIHostBridge` | The binaries of Apple's Kernel Debug Kits for 26.5 and 27.3.1 | - |
 | Interrupt numbers; which register takes the speed | Read on a Raspberry Pi 5 | - |

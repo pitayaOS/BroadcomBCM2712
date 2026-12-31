@@ -55,16 +55,16 @@ What the drivers know about the hardware comes from the documents and sources be
 
 ## macOS
 
-Apple publishes no headers for some classes that these drivers build on. Their names, the order of their methods and their sizes were read in the binaries of Apple's Kernel Debug Kit for macOS 26.5 (25F71) and written down as declarations. Nothing of Apple's code is here.
+Apple publishes no headers for some classes that these drivers build on. Their names, the order of their methods and their sizes were read in the binaries of Apple's Kernel Debug Kits for macOS 26.5 (25F71) and 27.3.1 (26C91) and written down as declarations. Nothing of Apple's code is here.
 
 | File | Classes | From |
 |---|---|---|
-| `BroadcomBCM2712NVMe/IONVMeController.hpp` | IONVMeFamily's controller | the Kernel Debug Kit's binary, by `Tools/NVMe/apple-classes.py` |
-| `BroadcomBCM2712NVMe/AppleNVMeBuffer.hpp`, `AppleNVMeRequest.hpp` | IONVMeFamily's memory and commands: only what we use | the same binary |
+| `BroadcomBCM2712NVMe/IONVMeController-26.hpp`, `IONVMeController-27.hpp` | IONVMeFamily's controller, in macOS 26 and in macOS 27 | the binaries of the Kernel Debug Kits for 26.5 and 27.3.1, by `Tools/NVMe/apple-classes.py` |
+| `BroadcomBCM2712NVMe/AppleNVMeBuffer.hpp`, `AppleNVMeRequest.hpp` | IONVMeFamily's memory and commands: only what we use | the same binaries |
 | `BroadcomBCM2712PCIe/IOPCIHostBridge.hpp` | IOPCIFamily's host bridge | the Kernel Debug Kit's binary; how the family works was read in Apple's published [IOPCIFamily](https://github.com/apple-oss-distributions/IOPCIFamily) (APSL) |
 | `BroadcomBCM2712Watchdog/IOWatchdog.hpp` | the class in watchdog.kext | the Kernel Debug Kit's binary; the names of three methods from AppleSMC.kext's |
-| `BroadcomBCM2712Display/IOMobileFramebuffer.hpp` | the framebuffer class of IOMobileGraphicsFamily, and what it does with ours | the Kernel Debug Kit's binary, by `Tools/Display/apple-classes.py` |
-| `BroadcomBCM2712Display/ApplePlaces.hpp`, `AppleSurface.hpp` | fields in the objects of that class and of IOSurface, and IOSurface's methods: only what we use | the binaries of both and of AppleParavirtGPUIOGPUFamily |
+| `BroadcomBCM2712Display/macOS26/IOMobileFramebuffer.hpp`, `BroadcomBCM2712Display/macOS27/IOMobileFramebuffer.hpp` | the framebuffer class of IOMobileGraphicsFamily, and what it does with ours | the binaries of the Kernel Debug Kits for 26.5 and 27.3.1, by `Tools/Display/apple-classes.py` |
+| `BroadcomBCM2712Display/ApplePlaces.hpp`, `AppleSurface.hpp`, `BroadcomBCM2712Display/macOS26/Places.hpp`, `ReportPlaces.hpp`, `SwapPlaces.hpp`, `BroadcomBCM2712Display/macOS27/Places.hpp`, `ReportPlaces.hpp`, `SwapPlaces.hpp` | fields in the objects of that class and of IOSurface, and IOSurface's methods: only what we use | the binaries of both and of AppleParavirtGPUIOGPUFamily |
 | `NVMeStubs/NVMeStubs.c` | the names of five functions that IONVMeFamily links to | the Kernel Debug Kit's binary |
 | `BroadcomBCM2712HEVC/Surface.hpp` | IOSurface in the kernel: only what we call | the Kernel Debug Kit's binary |
 | `BroadcomBCM2712HEVC/Messages.h`, `Atoms.hpp`, `Video.hpp` | the messages between VideoToolbox and the host of a guest's video decoders, and the names of the two classes that it looks for | the programs of macOS 26.5, read and watched |

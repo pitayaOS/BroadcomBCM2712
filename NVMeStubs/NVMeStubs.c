@@ -5,7 +5,7 @@
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
 //
-//  Five functions that Apple's IONVMeFamily in macOS 26.5 (25F71) links to, and that a kernel for the Raspberry Pi 5 does not have. They belong to the memory
+//  Five functions that Apple's IONVMeFamily links to, in macOS 26.5 (25F71), 26.7.5 (25G450) and 27.3.1 (26C91), and that a kernel for the Raspberry Pi 5 does not have. They belong to the memory
 //  protection of Apple's own chips. In that family only the drivers for the SSD controllers inside Apple's chips call them (AppleANS2NVMeController,
 //  AppleANS2CGNVMeController, AppleANS2CGv2Controller); IONVMeController, for any NVMe drive and so for the Pi's, never does. But a kernel collection is
 //  made only if every name is there. None does the work of the real one: whoever calls it stops the machine and says which it was.

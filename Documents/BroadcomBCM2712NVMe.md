@@ -25,7 +25,7 @@ It needs [BroadcomBCM2712PCIe](BroadcomBCM2712PCIe.md). Read the warnings there 
 
 ## What you need
 
-- **macOS 26.5 (25F71) or 26.7.5 (25G450), and no other.** Apple publishes no headers for these classes. The ones here fit these two versions, and the driver also uses a few places inside Apple's objects. **It does not check the version:** with another one macOS may panic, or data may be damaged. Do not update macOS on the Pi with this kext in its collection.
+- **macOS 26.5 (25F71), 26.7.5 (25G450) or, experimental, 27.3.1 (26C91), and no other.** Apple publishes no headers for these classes. The ones here fit these versions, and the driver also uses a few places inside Apple's objects. 27.3.1 needs a kext of its own: `MACOS=27 Tools/build.sh NVMe` builds it. On 27.3.1 a dump to the drive after a panic, and hibernation, are not tried. **It does not check the version:** with another one macOS may panic, or data may be damaged. Do not update macOS on the Pi with this kext in its collection.
 - **The node of BroadcomBCM2712PCIe.** This driver has none of its own: it takes every NVMe drive (PCI class 01 08 02), before Apple's `GenericNVMeSSD`.
 - **A kernel collection with IONVMeFamily and `NVMeStubs`.** [Tools/collection.sh](KernelCollection.md) makes one. IONVMeFamily links to five functions of Apple's own kernel: `nvme_ppl_get_desc`, `pmap_iommu_alloc_contiguous_pages`, `pmap_iommu_init`, `pmap_iommu_ioctl` and `pmap_iommu_map`. Only its drivers for the SSDs in Apple's chips call them. [pitayaOS/xnu](https://github.com/pitayaOS/xnu) does not have them; the small kext `NVMeStubs` stands in for them ([what that means](KernelCollection.md#nvmestubs)).
 
@@ -40,6 +40,8 @@ None is needed. These are for switching something off, for tests, and for the lo
 | `bcm2712-drive-rest=0` | Switching off; other numbers for tests | The drive rests as its maker wants it. Another number: the limit in microseconds, 5000 without the argument |
 | `bcm2712-link-sleep=2` | Tests | The link may sleep (L1). `link-sleep = <2>;` in the PCIe node does the same; the argument goes first |
 | `bcm2712-log=1` | The log | More lines in the log |
+
+**On macOS 27 never give Apple's argument `nvme` the bit `0x8000`:** it allows a program to erase the whole drive for good, see [Using](Using.md#boot-arguments).
 
 ## How it works
 
@@ -69,7 +71,7 @@ If the driver finds that Apple's code would use cached lists after all, it does 
 | `Rescue.hpp` | Whether the disk is given up because of an old command |
 | `Rest.hpp`, `Sleep.hpp` | The drive's rest; the link's sleep |
 | `Ages.hpp`, `Firmware.hpp` | How long commands take; which partition is FIRMWARE |
-| `IONVMeController.hpp`, `AppleNVMe*.hpp` | Declarations of Apple's classes. The first is generated: do not edit |
+| `IONVMeController.hpp`, `AppleNVMe*.hpp` | Declarations of Apple's classes. The first chooses between `IONVMeController-26.hpp` and `IONVMeController-27.hpp`, which are generated: do not edit those two |
 
 The files in the rows from `Care.hpp` to `Firmware.hpp` have no kernel dependencies, for the unit tests.
 
@@ -103,7 +105,7 @@ The unit tests run the care for the memory against a model of a cache. Real dama
 
 | What | From | Licence |
 |---|---|---|
-| How Apple's driver works; names, order and sizes of its classes | IONVMeFamily in Apple's Kernel Debug Kit for 26.5, as seen in the binary. The headers hold declarations only, see [CREDITS](../CREDITS.md) | - |
+| How Apple's driver works; names, order and sizes of its classes | IONVMeFamily in Apple's Kernel Debug Kits for 26.5 and 27.3.1, as seen in the binaries. The headers hold declarations only, see [CREDITS](../CREDITS.md) | - |
 | How the kernel treats caches, copies and timers | Apple's XNU, read; nothing copied | APSL |
 | Power states and the table for the drive's rest | The NVMe standard, and what the drives say of themselves | - |
 | The link's sleep | The PCI Express standard; `IOPCIDevice::setASPMState` is Apple's public call | - |

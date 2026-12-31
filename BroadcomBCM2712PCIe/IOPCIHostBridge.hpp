@@ -7,7 +7,7 @@
 //
 //  Declarations of interfaces of Apple's. Our own text here is under the Apache License 2.0; CREDITS.md says where each declaration comes from.
 //
-//  Apple's class for the top of a PCI domain, in IOPCIFamily of macOS 26.5 (25F71). Its superclass IOPCIBridge has a public header, this one
+//  Apple's class for the top of a PCI domain, in IOPCIFamily, the same in macOS 26.5 (25F71), 26.7.5 (25G450) and 27.3.1 (26C91). Its superclass IOPCIBridge has a public header, this one
 //  has not. Apple exports the class, and its own PCIe drivers are subclasses of it too. What is here are names, order and size, as they are in
 //  the KDK's binary; Tools/PCIe/check-kext.py compares them with it at every build that has ../Shared and Apple's Kernel Debug Kit (KDK).
 //

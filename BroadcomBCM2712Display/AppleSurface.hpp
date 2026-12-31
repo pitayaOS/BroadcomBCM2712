@@ -4,8 +4,8 @@
 // The methods of Apple's class IOSurface that the driver calls. Apple publishes
 // no header for it.
 //
-// Rests on the symbols of the kext IOSurface (macOS 26.5 and 26.7.5) for names
-// and parameters, and on the last instructions of each method for the result.
+// Rests on the symbols of the kext IOSurface (macOS 26.5, 26.7.5 and
+// 27.3.1) for names and parameters, and on the last instructions of each method for the result.
 // None of them is virtual. The size of the class is not known here: nobody but
 // Apple's kext makes one.
 #pragma once

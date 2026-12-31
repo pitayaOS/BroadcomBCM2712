@@ -31,7 +31,7 @@ void put(void *object, unsigned offset, T value) { memcpy(static_cast<char *>(ob
 void testHooks()
 {
     scenario = "hooks for surfaces";
-    alignas(8) unsigned char request[0xc88] = {}, display[0x1af8] = {};
+    alignas(8) unsigned char request[frame::apple::swap::kBytes] = {}, display[frame::apple::display::kBytes] = {};
     Memory memory;
     Surface good{&memory}, empty{nullptr}, standard{&memory};
     const auto map = [&](unsigned layer) { return frame::mapLayer<Surface>(display, request, layer); };

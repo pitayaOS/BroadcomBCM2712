@@ -17,7 +17,7 @@ template <class F>
 void one(unsigned index = 0)
 {
     using T = typename F::Type;
-    alignas(16) unsigned char object[0x2000];
+    alignas(16) unsigned char object[(display::kBytes > swap::kBytes ? display::kBytes : swap::kBytes) + 64];
     for (unsigned i = 0; i < sizeof object; i++)
         object[i] = (unsigned char)(i * 7);
     const unsigned at = F::offset + index * F::step;
@@ -55,7 +55,10 @@ void testFields()
     for (unsigned word = 0; word < 8; word++)
         one<listener::AsyncReference>(word);
 
-    alignas(16) unsigned char object[0x1af8] = {};
+    // That the numbers are those of the macOS that was asked for
+    CHECK(display::kBytes == (MACOS_KIT == 27 ? 0x23a0 : 0x1af8));
+
+    alignas(16) unsigned char object[display::kBytes] = {};
     display::Size::write(object, 1080ull << 32 | 1920);
     CHECK(display::Width::read(object) == 1920 && display::Height::read(object) == 1080);
 }

@@ -19,7 +19,8 @@
 //
 // The facts about Apple's side come from the disassembly of two kexts in the
 // Kernel Debug Kit for macOS 26.5 (25F71), IOMobileGraphicsFamily ("Family") and
-// AppleParavirtGPUIOGPUFamily ("Paravirt"), and from the sources of XNU.
+// AppleParavirtGPUIOGPUFamily ("Paravirt"), and from the sources of XNU. 27.3.1 does
+// the same at other addresses.
 
 #pragma once
 

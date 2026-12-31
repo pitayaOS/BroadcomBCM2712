@@ -43,7 +43,8 @@ public:
     void free() override;
     /// "Link Speed", from 1 to what the node allows, asked by an administrator: trains the link again. For measurements.
     IOReturn setProperties(OSObject *properties) override;
-    /// Newer SDKs declare one for IOPCIBridge, which macOS 26.5 does not have.
+    /// macOS 27 and its SDK have one for IOPCIBridge, which macOS 26 does not have: without this one here the kext would link to it, and fit only 27. IOPCIFamily itself asks
+    /// for it only in the tests that its own debugging commands run.
     IOWorkLoop *getWorkLoop() const override { return IOService::getWorkLoop(); }
     IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4) override;
 

@@ -4,15 +4,39 @@
 
 1. **These drivers can lose data.** Keep a copy of whatever you need. **Never put BroadcomBCM2712PCIe into a kernel collection without BroadcomBCM2712NVMe:** Apple's own NVMe driver would take the drive, and data on it can be damaged.
 2. **A Pi may not start any more.** The kexts are part of the kernel collection, so an error in one comes again at every start, and macOS cannot take it out. Before each change keep the collection, the device tree and the boot arguments that work where another computer can write them, and make sure that the Pi starts from them.
-3. **Use the macOS version that the driver is for.** Most of the drivers are built on classes of Apple's as they are in that version, and do not check it themselves.
+3. **Use the macOS version that the driver is for.** Most of the drivers are built on classes of Apple's as they are in that version, and do not check it themselves. Do not let macOS on the Pi update itself: another version needs another kernel collection.
 
 | macOS | Drivers |
 |---|---|
 | 26.5 (25F71) | all |
 | 26.7.5 (25G450) | all |
+| 27.3.1 (26C91) | Experimental, with kexts built for it, see [macOS 27](#macos-27) |
 | any other | none |
 
 "C1" and "D0" on the pages are versions of the BCM2712. Both are in Raspberry Pi 5 boards; [BroadcomBCM2712GPIO](BroadcomBCM2712GPIO.md) says how to tell them apart. **On a C1 chip sound over HDMI and ports of the display driver's own are not supported.**
+
+## macOS 27
+
+**macOS 27.3.1 (26C91) is experimental, with every driver here.** "Works" on the drivers' pages is said of 26.5 and 26.7.5; for 27.3.1 the table below holds. What is different:
+
+- **`BroadcomBCM2712Display` and `BroadcomBCM2712NVMe` are built anew for it:** `MACOS=27 Tools/build.sh`. Apple's classes under them have other sizes there. A kext for 26 does not link in a collection for 27, nor the other way round, and `Tools/collection.sh` refuses it. All other kexts are the same for both.
+- **The video decoder's helper is built anew for it, too,** by the same command. The one for macOS 26 cannot run there.
+- **It needs a kernel that is made for macOS 27, and more kexts of other projects,** among them [PitayaSecrets](https://github.com/pitayaOS/PitayaSecrets) and [PitayaSMC](https://github.com/pitayaOS/PitayaSMC). The kernel for 26 does not do: look on the page of [xnu](https://github.com/pitayaOS/xnu) which macOS it is for. [distribution-pitayaOS](https://github.com/pitayaOS/distribution-pitayaOS) has a list for each macOS of all that belongs together, by its build. **As long as there is none for 26C91, not all that 27.3.1 needs is public.**
+
+| What, on 27.3.1 | State |
+|---|---|
+| Installing it on an NVMe drive | Experimental, D0 chip only: it runs to the end, and the installed macOS starts |
+| macOS runs from the NVMe drive, with `BroadcomBCM2712PCIe` | Experimental, D0 chip only |
+| The picture at an HDMI port, 3840 x 2160 at 60 Hz | Experimental, D0 chip only |
+| The watchdog | Experimental, D0 chip only. It needs no boot argument |
+| The processor's clocks, the mailbox | Experimental, D0 chip only |
+| Sound over HDMI | Experimental, D0 chip only: macOS has the output and plays to it without an error. Whether it is heard is not known |
+| Bluetooth's serial port and pins | Experimental, D0 chip only: the port runs at 3,000,000 baud, and macOS has Bluetooth on. No device has been connected |
+| The video decoder, with the helper built for 27 | Experimental, D0 chip only: the helper runs, and the small picture that is built into it comes out right. Films are not tried. Safari decodes films with the processor there, as macOS 27 lets it use such a decoder only in a virtual machine |
+| The SD card slot | Experimental, D0 chip only: a card is seen. Reading its files and writing are not tried |
+| Everything on a Pi with a C1 chip | Not tried |
+| A kernel's dump to the drive after a panic, and hibernation | Not tried |
+| Erasing a whole drive for good by Apple's Sanitize command | Off, and stays off, see [the argument `nvme`](#boot-arguments) |
 
 ## What needs what
 
@@ -64,6 +88,8 @@ The arguments on the drivers' pages are for switching something off, for the log
 | `bcm2712-nvme-external=1` | Switching off | The drive counts as an external one, see [NVMe](BroadcomBCM2712NVMe.md#boot-arguments) |
 | `-wdt-no-iokit`, without `wdt=-1` | Tests | The watchdog watches not only the kernel but macOS, too, see [Watchdog](BroadcomBCM2712Watchdog.md#boot-arguments) |
 
+**Never give Apple's own argument `nvme` a number with the bit `0x8000` in it.** In macOS 27 that allows programs with the right to it to erase the whole NVMe drive for good, with the drive's Sanitize command. Without the argument Apple's driver refuses, and these drivers leave it so.
+
 planckBoot puts arguments into `macos.img` when `pack.py` makes it: `--add-macos="..."`, with the equals sign, adds some for macOS. To leave one of its own out or change it, edit `COMMON` or `STAGES` in `pack.py`, or for the two `amfi_` words use `--trust-cache`, and make `macos.img` anew. Keep the one that works.
 
 ## What does not work
@@ -98,7 +124,8 @@ Each line begins with the kext's name. These boot arguments are for looking for 
 `BroadcomBCM2712.xcodeproj` has a scheme for each driver, and All BCM2712 Drivers for everything.
 
 ```
-Tools/build.sh                  # every kext and the helper
+Tools/build.sh                  # every kext and the helper, for macOS 26.5 and 26.7.5
+MACOS=27 Tools/build.sh         # the same for macOS 27.3.1, in build/xcode-27; MACOS=27 goes with each of the others, too
 Tools/build.sh PCIe             # one: Clocks, Display, GPIO, HEVC, IOMMU, Mailbox, NVMe, PCIe, SDHCI, Sound, UART or Watchdog
 Tools/build.sh test             # the unit tests, which run on the Mac and load no kext; or of one driver: test PCIe
 ```

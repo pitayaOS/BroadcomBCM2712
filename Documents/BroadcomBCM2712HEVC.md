@@ -28,11 +28,11 @@ A film of 1920 x 1080 with 30 pictures a second takes about half of the processo
 
 ## What does not work today
 
-- **macOS 26.5 (25F71) and 26.7.5 (25G450) only.** Another version may talk to the driver in another way, see "What you need".
+- **macOS 26.5 (25F71) and 26.7.5 (25G450),** and 27.3.1 (26C91) as an experiment: on a D0 chip the decoder begins, and the small picture that is built into the helper comes out right. Films are not tried there, nor is a C1. Any other version may talk to the driver in another way, see "What you need".
 - **At 3840 x 2160 not every picture may reach the screen.** The decoder makes them in time, but some can be lost behind the player, on the way to the screen.
 - **A C0 chip** is not tried. The driver treats it like a C1. Boards with a C1 or a D0 work; [BroadcomBCM2712GPIO](BroadcomBCM2712GPIO.md) says how to tell them apart.
 - **Sleep** is not supported yet: neither this kext nor BroadcomBCM2712IOMMU does anything for it.
-- **Browsers, the TV app and other players** are experimental. Films with copy protection are not supported.
+- **Browsers, the TV app and other players** are experimental. On macOS 27.3.1 Safari decodes films with the processor, as its rules there allow it such a decoder only in a virtual machine. Films with copy protection are not supported.
 - **If a frame ends with an error amid a film,** the program hears "bad data" or "malfunction" in place of a wrong picture. Whether it then goes on, stops or shows a message is its own affair.
 
 ## When macOS decodes by itself
@@ -96,7 +96,7 @@ A helper has 250 ms for an answer. One frame may take up to 600 ms, shared by th
 
 **A Raspberry Pi 5, with a C1 or a D0 chip.** The device tree has to say which one it is: `pin-layout` in the node `gpio` is `c0` for a C0 or C1 and `d0` for a D0, see [BroadcomBCM2712GPIO](BroadcomBCM2712GPIO.md). Without that entry it leaves the decoder alone.
 
-**macOS 26.5 (25F71) or 26.7.5 (25G450), and no other.** The messages of VideoToolbox are Apple's own, and the driver does not check the version: do not update macOS on the Pi to another one while you use it. [BroadcomBCM2712Clocks](BroadcomBCM2712Clocks.md) is advised, not required.
+**macOS 26.5 (25F71) or 26.7.5 (25G450).** macOS 27.3.1 (26C91) is experimental and needs a helper that is built for it, see "Installing". No other version is supported: the messages of VideoToolbox are Apple's own, and the driver does not check the version, so do not update macOS on the Pi to another one while you use it. [BroadcomBCM2712Clocks](BroadcomBCM2712Clocks.md) is advised, not required.
 
 **1. All three kexts in the kernel collection,** see [KernelCollection](KernelCollection.md). `Tools/collection.sh` puts them in, and refuses BroadcomBCM2712HEVC without the other two. It also refuses it together with Apple's `AppleVideoToolboxParavirtualization`, which has a class of the same name.
 
@@ -116,7 +116,7 @@ The kernel of [pitayaOS/xnu](https://github.com/pitayaOS/xnu) lets them through.
 
 ## Installing
 
-`Tools/build.sh` builds every kext and the helper into `build/xcode/Build/Products/Release`. Make the collection from it, see [KernelCollection](KernelCollection.md). Bring these three files into one folder on the Pi:
+`Tools/build.sh` builds every kext and the helper into `build/xcode/Build/Products/Release`. Make the collection from it, see [KernelCollection](KernelCollection.md). For macOS 27.3.1 it is `MACOS=27 Tools/build.sh`, and the folder is `build/xcode-27/Build/Products/Release`: the kexts of this decoder are the same for both, but **the helper is not. macOS 27 ends the one for macOS 26,** and `install.sh` says so and does not install it. Bring these three files into one folder on the Pi:
 
 - `helper`, from there,
 - `HEVCHelper/io.xcr.BroadcomBCM2712HEVC.helper.plist`,
@@ -239,7 +239,7 @@ The other way round, a film that has its sets of parameters only at its beginnin
 - One picture is decoded at a time, whoever it is for. A film with 240 large pictures a second is too much for the chip.
 - Each picture is copied by the processor, as the decoder lays it out in strips. At 3840 x 2160 that takes about 9 ms. It runs beside the next picture.
 - The driver keeps up to 16 of a film's buffers ready, and up to 512 MiB of all films. After a second without use they go back.
-- The messages between VideoToolbox and a host are Apple's own and not documented. The driver knows those of macOS 26.5; 26.7.5 has the same.
+- The messages between VideoToolbox and a host are Apple's own and not documented. The driver knows those of macOS 26.5; 26.7.5 and 27.3.1 have the same.
 - The note on the disk is only about the decoder's first picture. If a film stops the Pi, the next start uses the decoder again, and a film that macOS opens by itself, as the moving wallpaper is, can stop it anew. `hevc=off` or `install.sh remove` is the way out.
 - The watchdog's guard is set while the decoder works. A kernel that hangs or is halted by a debug probe in that moment restarts the Pi after 15 seconds, also with `wdt=-1`.
 
@@ -272,8 +272,8 @@ Xcode's analyzer warns at three places about reference counts, and we take all t
 | The decoder's first picture, `HEVCHelper/FirstPicture.swift` | Our own drawing: `Tools/HEVC/trial.py` draws it and has FFmpeg with x265 encode it. What has to come out is what HM makes of it, and FFmpeg agrees |
 | Addresses, interrupt, the clock's number | The Pi 5's device tree, as its firmware hands it to a kernel, read as a description of the board |
 | The tags for the clock | The recordings, and the wiki of Raspberry Pi's firmware |
-| The messages of VideoToolbox, and the names of the two classes that it looks for | Seen in the programs of macOS 26.5, and compared with those of 26.7.5. Apple publishes nothing about them |
-| Functions of IOSurface in the kernel | Their names in the Kernel Debug Kits for 26.5 and 26.7.5. Declarations only |
+| The messages of VideoToolbox, and the names of the two classes that it looks for | Seen in the programs of macOS 26.5, and compared with those of 26.7.5 and 27.3.1. Apple publishes nothing about them |
+| Functions of IOSurface in the kernel | Their names in the Kernel Debug Kits for 26.5, 26.7.5 and 27.3.1. Declarations only |
 | All else of macOS | Apple's published headers |
 
 HM, the standard's reference decoder, and FFmpeg serve as programs to check the results. HM's source was also read, for the start of the context variables. No code of either is here. See [CREDITS](../CREDITS.md).

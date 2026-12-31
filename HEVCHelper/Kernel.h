@@ -18,8 +18,16 @@
 #include "Priority.h"
 #include "../BroadcomBCM2712HEVC/Wire.h"
 
-// The name of the profile "pure computation", see sandbox_init(3). macOS's library has it, but the SDK's header does not declare it
+#if defined(MACOS_KIT) && MACOS_KIT >= 27
+// macOS 27.3.1 ends a process that asks sandbox_init(3) for a profile by its name. It takes rules that are written out: these forbid everything
+#define kHelperRules "(version 1)(deny default)"
+#define kHelperRulesKind 0
+#else
+// The name of the profile "pure computation", see sandbox_init(3). macOS's library has it, but the SDK's header does not declare it. Tools/HEVC/install.sh knows a helper for macOS 26 by it
 extern const char kSBXProfilePureComputation[];
+#define kHelperRules kSBXProfilePureComputation
+#define kHelperRulesKind SANDBOX_NAMED
+#endif
 
 /// Gives up root, with its groups, and takes the sandbox that allows computing and nothing else. 0, or the step that failed:
 /// 1: a change of the groups or the user was refused. The groups go first, as only root may change them.
@@ -37,7 +45,7 @@ static inline int helperConfine(void)
     char *why = NULL;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    const int refused = sandbox_init(kSBXProfilePureComputation, SANDBOX_NAMED, &why);
+    const int refused = sandbox_init(kHelperRules, kHelperRulesKind, &why);
 #pragma clang diagnostic pop
     return refused ? 3 : 0;
 }

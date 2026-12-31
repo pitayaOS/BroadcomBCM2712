@@ -13,7 +13,7 @@ namespace field = apple::display;
 
 void testState()
 {
-    alignas(16) unsigned char object[0x1af8] = {};
+    alignas(16) unsigned char object[field::kBytes] = {};
     AppleState state(object);
 
     scenario = "before start_hardware()";

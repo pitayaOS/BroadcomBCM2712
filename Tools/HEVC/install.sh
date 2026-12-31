@@ -46,6 +46,8 @@ fetch() {
     pkill -TERM -f '^/System/Library/[^ ]*/WallpaperAerialsExtension( |$)' && echo "macOS's moving wallpaper starts again, now with this decoder"
     return 0
 }
+# macOS 27 ends a helper that is built for macOS 26: that one asks for its sandbox by this name (HEVCHelper/Kernel.h). $1: the helper's file
+tooOldFor27() { local n; n="$(sw_vers -productVersion 2> /dev/null)"; case "${n%%.*}" in ''|*[!0-9]*) return 1;; esac; [ "${n%%.*}" -ge 27 ] && LC_ALL=C grep -q kSBXProfilePureComputation "$1" 2> /dev/null; }
 known() { launchctl print "system/$label" > /dev/null 2>&1; }
 off() {     # launchd forgets the helper and ends it. That takes a moment, and before that it would not take a new one
     known || return 0
@@ -107,6 +109,7 @@ install)
         [ -f "$from/$file" ] && [ ! -L "$from/$file" ] || stop "no $file in $from: nothing was changed. Tools/build.sh HEVC builds the helper, and HEVCHelper/ has the launchd file"
         ! xattr -p com.apple.quarantine "$from/$file" > /dev/null 2>&1 || stop "$from/$file is marked as downloaded: nothing was changed. If you trust it: xattr -d com.apple.quarantine '$from/$file'"
     done
+    ! tooOldFor27 "$from/helper" || stop "$from/helper is built for macOS 26, and macOS 27 ends it: nothing was changed. MACOS=27 Tools/build.sh HEVC builds the one for macOS 27"
     case "$(file -b "$from/helper")" in "Mach-O 64-bit executable arm64"*) ;; *) stop "$from/helper is no program for arm64: nothing was changed";; esac
     [ "$(plutil -extract Label raw "$from/$label.plist" 2> /dev/null)" = "$label" ] && [ "$(plutil -extract ProgramArguments.0 raw "$from/$label.plist" 2> /dev/null)" = "$place/helper" ] ||
         stop "$from/$label.plist does not start $place/helper: nothing was changed"
@@ -144,6 +147,7 @@ look)
         elif [ "$is" != "root:wheel ${one##*:}" ]; then echo "$path: WRONG, $is and not root:wheel ${one##*:}"; wrong=1
         else echo "$path: $is"; fi
     done
+    ! tooOldFor27 "$helper" || { echo "helper: WRONG, it is built for macOS 26, and macOS 27 ends it. Install the one that MACOS=27 Tools/build.sh HEVC builds"; wrong=1; }
     if known; then echo "launchd: $(launchctl print "system/$label" | sed -n 's/^	state = //p' | head -1)"; else echo "launchd: does not know the helper"; wrong=1; fi
     echo "boot arguments: $(sysctl -n kern.bootargs 2> /dev/null | tr ' ' '\n' | grep -E '^(hevc|iommu)' | tr '\n' ' ')"
     tooOld="$(number "helpers too old")"; [ "${tooOld:-0}" = 0 ] || sleep 3

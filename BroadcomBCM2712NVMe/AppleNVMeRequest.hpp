@@ -7,8 +7,9 @@
 //
 //  Declarations of interfaces of Apple's. Our own text here is under the Apache License 2.0; CREDITS.md says where each declaration comes from.
 //
-//  A command of Apple's NVMe driver in macOS 26.5 (25F71), for which Apple publishes no header: only what we call, and the fields that we use, as GetSMARTData(), SetNumQueues() and
-//  BuildCommandSetTempThreshold() use them. No check compares these: for another macOS look at each again in the binary of Apple's Kernel Debug Kit (KDK). None is ever made here: GetRequest() gives them, ReturnRequest() takes them back.
+//  A command of Apple's NVMe driver, the same in macOS 26.5 (25F71), 26.7.5 (25G450) and 27.3.1 (26C91), for which Apple publishes no header: only what we call, and the fields that we use, as GetSMARTData(),
+//  SetNumQueues() and BuildCommandSetTempThreshold() use them. Tools/NVMe/check-kext.py compares each with the binary of Apple's Kernel Debug Kit (KDK) at every build that has it. An object is larger in 27, but
+//  only behind these fields; none is ever made here: GetRequest() gives them, ReturnRequest() takes them back.
 //
 
 #ifndef AppleNVMeRequest_hpp

@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
-"""apple-classes.py <out.hpp>: writes BroadcomBCM2712Display/IOMobileFramebuffer.hpp, the declarations of IOMobileFramebuffer and
-IOMobileFramebufferLegacy.
+"""apple-classes.py [out.hpp]: writes the declarations of IOMobileFramebuffer and IOMobileFramebufferLegacy: BroadcomBCM2712Display/macOS26/IOMobileFramebuffer.hpp
+of macOS 26.5 (and 26.7.5, which has the same), or with MACOS_KIT=27 macOS27/IOMobileFramebuffer.hpp of macOS 27.3.1.
 
 Apple publishes no headers for them. The names, order and sizes come from the vtables and metaclasses in the KDK's kexts, so that our
 class gets Apple's vtable with our overrides in it. Where a method is pure in both classes, its name comes from AppleParavirtDisplay,
 Apple's own subclass for virtual machines. Run it again for another macOS; check-kext.py compares each build with Apple's.
 Needs ../Shared, which is not public, or its path in $SHARED_TOOLS."""
-import os, re, sys
+import os, plistlib, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.environ.get("SHARED_TOOLS", f"{HERE}/../../../Shared"))
 from apple_classes import named, ours, size, slots
-# $KDK, or build/kdk if there is one (a link to a copy, for when an installed kit lacks some of Apple's kexts), or the installed one
-KDK = os.environ.get("KDK") or next((k for k in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../build/kdk"),) if os.path.isdir(k)), "/Library/Developer/KDKs/KDK_26.5_25F71.kdk")
+# $MACOS_KIT, the build setting, says for which macOS, as AppleSystem.hpp has it. Its kit is $KDK, or build/kdk (for 27 build/kdk-27) if there is one (a link to a copy, for when an installed kit lacks
+# some of Apple's kexts), or the installed one
+SYSTEM = os.environ.get("MACOS_KIT") or "26"
+COPY, INSTALLED, HOLDS = {"26": ("kdk", "KDK_26.5_25F71.kdk", "26.5 (25F71) and 26.7.5 (25G450)"), "27": ("kdk-27", "KDK_27.3.1_26C91.kdk", "27.3.1 (26C91)")}.get(SYSTEM) or sys.exit(f"error: MACOS_KIT is 26 or 27, not {SYSTEM}")
+KDK = os.environ.get("KDK") or next((k for k in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../build", COPY),) if os.path.isdir(k)), f"/Library/Developer/KDKs/{INSTALLED}")
 EXTENSIONS = f"{KDK}/System/Library/Extensions"
 FAMILY = f"{EXTENSIONS}/IOMobileGraphicsFamily.kext/Contents/MacOS/IOMobileGraphicsFamily"
 BASE = (FAMILY, "IOMobileFramebuffer")
@@ -39,7 +42,7 @@ PREAMBLE = """//
 //
 //  Declarations of interfaces of Apple's. Our own text here is under the Apache License 2.0; CREDITS.md says where each declaration comes from.
 //
-//  The classes of IOMobileGraphicsFamily in macOS 26.5 (25F71), for which Apple publishes no headers. Made by Tools/Display/apple-classes.py
+//  The classes of IOMobileGraphicsFamily in macOS VERSION, for which Apple publishes no headers. Made by Tools/Display/apple-classes.py
 //  from the KDK; do not edit. The order of the methods is the order in Apple's vtables. Return types are not in the binaries:
 //  uint64_t stands for all that we do not know, so look at the method before you use more of a result than its low bits.
 //
@@ -87,6 +90,14 @@ def declare(name, pure=False):
 
 
 
+def version():
+    """What the header says of itself: for which macOS it holds. A kit that is none of ours is named alone"""
+    with open(f"{KDK}/System/Library/CoreServices/SystemVersion.plist", "rb") as f:
+        says = plistlib.load(f)
+    own = f"{says['ProductVersion']} ({says['ProductBuildVersion']})"
+    return HOLDS if own in HOLDS else own
+
+
 def main(path):
     sub = slots(*SUBCLASS)
     legacy = named(LEGACY[1], slots(*LEGACY), sub)
@@ -96,7 +107,7 @@ def main(path):
     second = [(n, p) for n, p in legacy if ours(n, LEGACY[1])]
     enums, structs = types(n for n, _ in first + second)
     sizes = size(*BASE), size(*LEGACY)
-    text = PREAMBLE + "".join(f"enum {t} : int;\n" for t in sorted(enums)) + "".join(f"struct {t};\n" for t in sorted(structs))
+    text = PREAMBLE.replace("VERSION", version()) + "".join(f"enum {t} : int;\n" for t in sorted(enums)) + "".join(f"struct {t};\n" for t in sorted(structs))
     text += "\nclass IOMobileFramebuffer : public IOService\n{\n    OSDeclareAbstractStructors(IOMobileFramebuffer)\n\npublic:\n"
     text += "".join(declare(n, p) for n, p in first)
     text += f"\nprotected:\n    UInt8 _apple1[{sizes[0]:#x} - sizeof(IOService)];\n}};\nstatic_assert(sizeof(IOMobileFramebuffer) == {sizes[0]:#x});\n"
@@ -112,4 +123,4 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1] if len(sys.argv) > 1 else f"{HERE}/../../BroadcomBCM2712Display/macOS{SYSTEM}/IOMobileFramebuffer.hpp")

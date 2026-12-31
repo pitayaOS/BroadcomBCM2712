@@ -197,15 +197,13 @@ uint64_t BroadcomBCM2712NVMe::AllocateResources()
         OSObject *owner;
         void *action;
     };
-    constexpr uintptr_t kAllocator = 536;           // in an IONVMeController of 26.5 (25F71), as AllocateResources() hands it on
-    constexpr uint16_t kActionType = 0x5972;        // the type with which a function in this field is signed
     Allocator *const allocator = reinterpret_cast<Allocator *>(reinterpret_cast<uintptr_t>(this) + kAllocator);
     if (allocator->owner != nullptr || allocator->action != nullptr) {
         log("Apple's driver is not as expected: no place for the allocator");
         return kIOReturnUnsupported;
     }
     allocator->owner = this;
-    allocator->action = ptrauth_auth_and_resign(reinterpret_cast<void *>(&allocateList), ptrauth_key_function_pointer, 0, ptrauth_key_function_pointer, kActionType);
+    allocator->action = ptrauth_auth_and_resign(reinterpret_cast<void *>(&allocateList), ptrauth_key_function_pointer, 0, ptrauth_key_function_pointer, kAllocatorType);
     _lists = 0;
     const uint64_t result = IONVMeController::AllocateResources();
     if (static_cast<IOReturn>(result) == kIOReturnSuccess && _lists == 0) {
@@ -846,7 +844,7 @@ IOReturn BroadcomBCM2712NVMe::restFeature(bool sets, bool waits, uint32_t select
         memory->release();
         return result;
     }
-    AppleNVMeRequest *const request = reinterpret_cast<AppleNVMeRequest *>(GetRequest(waits ? 1 : 3, 0));      // 3 as Apple's own in InitializeNVMe(), where nobody may wait for the drive's power
+    AppleNVMeRequest *const request = TakeRequest(waits ? 1 : 3);      // 3 as Apple's own in InitializeNVMe(), where nobody may wait for the drive's power
     if (request == nullptr) {
         result = kIOReturnNoResources;
     } else {

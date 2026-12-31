@@ -20,7 +20,7 @@
 namespace Compositor {
 
 /// What Apple calls IOMFBColorFixedMatrix. Fixed point, 32 bits after the point. Read in IOMobileFramebuffer.framework (kern_SwapSetColorMatrix)
-/// and IOMobileGraphicsFamily (s_swap_set_color_matrix) of macOS 26.5.
+/// and IOMobileGraphicsFamily (s_swap_set_color_matrix) of macOS 26.5; the latter is the same in 27.3.1.
 struct ColorMatrix {
     int64_t before[3];              ///< Added to red, green and blue
     int64_t factors[3][3];

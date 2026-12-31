@@ -503,10 +503,14 @@
           "input-paths": [
             "$(SRCROOT)/Tools/Display/check-kext.py",
             "$(SRCROOT)/Tools/Display/apple-classes.py",
+            "$(SRCROOT)/Tools/Display/own/kits.py",
+            "$(SRCROOT)/Tools/Display/own/framebuffer-frame/tests/libraries.py",
+            "$(SRCROOT)/Tools/Display/own/framebuffer-frame/tests/machofile.py",
             "$(SHARED_TOOLS)/apple_classes.py",
             "$(SHARED_TOOLS)/vtable.py",
             "$(SHARED_TOOLS)/check_kext.py",
-            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
+            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+            "$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"
           ],
           "output-paths": [
             "$(DERIVED_FILE_DIR)/checked"
@@ -521,8 +525,14 @@
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
         "DEVELOPMENT_TEAM": "",
+        "GCC_PREPROCESSOR_DEFINITIONS": [
+          "$(inherited)",
+          "MACOS_KIT=$(MACOS_KIT)"
+        ],
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "BroadcomBCM2712Display/Info.plist",
+        "INFOPLIST_FILE_CONTENTS": "$(INFOPLIST_FILE_CONTENTS_$(MACOS_KIT))",
+        "INFOPLIST_FILE_CONTENTS_27": "<plist version=\"1.0\"><dict><key>BuiltForMacOS</key><string>27.3.1</string></dict></plist>",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
@@ -555,6 +565,10 @@
         "CODE_SIGN_IDENTITY": "-",
         "CODE_SIGN_STYLE": "Manual",
         "DEVELOPMENT_TEAM": "",
+        "GCC_PREPROCESSOR_DEFINITIONS": [
+          "$(inherited)",
+          "MACOS_KIT=$(MACOS_KIT)"
+        ],
         "GENERATE_INFOPLIST_FILE": "YES",
         "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.CompositorTests",
         "PRODUCT_NAME": "$(TARGET_NAME)"
@@ -886,12 +900,15 @@
           "name": "Check the instructions and Apple's class",
           "input-paths": [
             "$(SRCROOT)/Tools/NVMe/check-kext.py",
-            "$(SRCROOT)/BroadcomBCM2712NVMe/IONVMeController.hpp",
+            "$(SRCROOT)/Tools/apple_kit.py",
+            "$(SRCROOT)/BroadcomBCM2712NVMe/IONVMeController-$(MACOS_KIT).hpp",
             "$(SRCROOT)/BroadcomBCM2712NVMe/AppleNVMeBuffer.hpp",
+            "$(SRCROOT)/BroadcomBCM2712NVMe/AppleNVMeRequest.hpp",
             "$(SHARED_TOOLS)/apple_classes.py",
             "$(SHARED_TOOLS)/check_kext.py",
             "$(SHARED_TOOLS)/vtable.py",
-            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
+            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+            "$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"
           ],
           "output-paths": [
             "$(DERIVED_FILE_DIR)/checked"
@@ -906,8 +923,14 @@
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "$(MODULE_VERSION)",
         "DEVELOPMENT_TEAM": "",
+        "GCC_PREPROCESSOR_DEFINITIONS": [
+          "$(inherited)",
+          "MACOS_KIT=$(MACOS_KIT)"
+        ],
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "BroadcomBCM2712NVMe/Info.plist",
+        "INFOPLIST_FILE_CONTENTS": "$(INFOPLIST_FILE_CONTENTS_$(MACOS_KIT))",
+        "INFOPLIST_FILE_CONTENTS_27": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>BuiltForMacOS</key><string>27.3.1</string></dict></plist>",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright 2026 Alex Garcia",
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
@@ -960,6 +983,7 @@
           "name": "Check the instructions and Apple's class",
           "input-paths": [
             "$(SRCROOT)/Tools/PCIe/check-kext.py",
+            "$(SRCROOT)/Tools/apple_kit.py",
             "$(SRCROOT)/BroadcomBCM2712PCIe/IOPCIHostBridge.hpp",
             "$(SHARED_TOOLS)/apple_classes.py",
             "$(SHARED_TOOLS)/check_kext.py",
@@ -1366,6 +1390,10 @@
         "CODE_SIGN_IDENTITY": "-",
         "CODE_SIGN_STYLE": "Manual",
         "DEVELOPMENT_TEAM": "",
+        "GCC_PREPROCESSOR_DEFINITIONS": [
+          "$(inherited)",
+          "MACOS_KIT=$(MACOS_KIT)"
+        ],
         "MACOSX_DEPLOYMENT_TARGET": "26.0",
         "PRODUCT_NAME": "helper",
         "PRODUCT_MODULE_NAME": "helper",
@@ -1486,6 +1514,7 @@
     "GCC_WARN_UNUSED_VARIABLE": "YES",
     "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
     "MACOSX_DEPLOYMENT_TARGET": "27.2",
+    "MACOS_KIT": "26",
     "MTL_ENABLE_DEBUG_INFO[config=Debug]": "INCLUDE_SOURCE",
     "MTL_ENABLE_DEBUG_INFO[config=Release]": "NO",
     "MTL_FAST_MATH": "YES",

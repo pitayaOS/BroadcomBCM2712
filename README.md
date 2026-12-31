@@ -20,7 +20,7 @@ Each driver's page says what it needs, how to set it up, and what does not work.
 
 ## What you need
 
-- a Raspberry Pi 5 with macOS 26.5 (25F71) or 26.7.5 (25G450). **Other versions can panic or lose data:** do not update macOS on the Pi
+- a Raspberry Pi 5 with macOS 26.7.5 (25G450), 26.5 (25F71) or, experimental, 27.3.1 (26C91). **Other versions can panic or lose data,** and so can one of these with the kexts of another: do not update macOS on the Pi by itself. [Using](Documents/Using.md#macos-27) says what is known of 27.3.1
 - [planckBoot](https://github.com/pitayaOS/planckBoot), which starts macOS, with the NVMe drive and the flash chip that it asks for, [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu) and its [device trees](https://github.com/pitayaOS/DeviceTrees)
 - a working fan or cooler on the Pi: `BroadcomBCM2712Clocks` keeps the processor at its full clock, by itself. Without one, leave that kext out. **In macOS only the kexts `RP1` and `RP1Fan` of [RP1](https://github.com/pitayaOS/RP1) turn the Pi's fan:** put both in
 - to build: a Mac with Xcode 27.3, and Apple's Kernel Debug Kit of the macOS on the Pi
@@ -35,7 +35,7 @@ Nothing of Apple's is in this repository.
 Tools/build.sh
 ```
 
-makes every kext, in `build/xcode/Build/Products/Release`. They go into the Pi's kernel collection. [`Tools/collection.sh`](Documents/KernelCollection.md) makes one: with `--macos` for a whole macOS 26.5. [Using](Documents/Using.md) has the order in which to add the drivers, and the tests. **No boot arguments are needed.**
+makes every kext for macOS 26.5 and 26.7.5, in `build/xcode/Build/Products/Release`; `MACOS=27 Tools/build.sh` those for 27.3.1, in `build/xcode-27/Build/Products/Release`. They go into the Pi's kernel collection. [pitayaOS-Installer](https://github.com/pitayaOS/pitayaOS-Installer), an app, does all of it for you for macOS 26.7.5, from the sources to a macOS on the Pi. By hand, [`Tools/collection.sh`](Documents/KernelCollection.md) makes a collection: with `--macos` for a whole macOS. [Using](Documents/Using.md) has the order in which to add the drivers, and the tests. **No boot arguments are needed.**
 
 **Keep a copy of your data and of a kernel collection that works.** The NVMe driver writes to the drive that macOS runs from, and a Pi with a faulty collection does not start. **Never use `BroadcomBCM2712PCIe` without `BroadcomBCM2712NVMe`:** Apple's own driver would take the drive, and data on it can be damaged. Do not load the kexts on a Mac.
 
