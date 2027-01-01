@@ -1399,6 +1399,8 @@
         "PRODUCT_MODULE_NAME": "helper",
         "PRODUCT_BUNDLE_IDENTIFIER": "io.xcr.BroadcomBCM2712HEVC.helper",
         "SWIFT_VERSION": "6.0",
+        "DEPLOYMENT_POSTPROCESSING[config=Release]": "YES",
+        "STRIP_STYLE": "debugging",
         "SWIFT_OBJC_BRIDGING_HEADER": "HEVCHelper/Kernel.h",
         "SWIFT_STRICT_MEMORY_SAFETY": "YES",
         "SWIFT_COMPILATION_MODE": "wholemodule",
