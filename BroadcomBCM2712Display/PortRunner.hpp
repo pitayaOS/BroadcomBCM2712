@@ -102,12 +102,13 @@ struct PortNow {
 enum class ClockAnswer : uint32_t { yes, no, none };
 
 /// Asks until there is an answer, `since` being when the first of the questions began that share the time. The kernel waits half a second for an answer, and as long before it if an earlier one is still owed. So nobody
-/// waits for longer than kLast and a second more; three questions if the firmware is silent throughout
+/// waits for longer than `last` and a second more; three questions if the firmware is silent throughout, and one with kOnce
+constexpr uint32_t kLast = 1'200'000, kOnce = 400'000;          // microseconds: no question begins later
 template <typename World, typename Ask>
-ClockAnswer untilAnswered(World &world, uint64_t since, Ask &&ask)
+ClockAnswer untilAnswered(World &world, uint64_t since, Ask &&ask, uint32_t last = kLast)
 {
-    constexpr uint32_t kRest = 50'000, kLast = 1'200'000;       // microseconds; the second: no question begins later
-    while (world.microseconds() - since < kLast) {
+    constexpr uint32_t kRest = 50'000;
+    while (world.microseconds() - since < last) {
         if (const ClockAnswer answer = ask(); answer != ClockAnswer::none) {
             return answer;
         }

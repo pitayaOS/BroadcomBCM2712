@@ -59,7 +59,7 @@ ClockAnswer BroadcomBCM2712HdmiPort::World::setClock(uint32_t hertz) const
 {
     hertz = port->_pair->clockFor(number, hertz);
     const uint64_t since = microseconds();
-    const ClockAnswer answer = untilAnswered(*this, since, [this, hertz] { return askClock(hertz); });
+    const ClockAnswer answer = untilAnswered(*this, since, [this, hertz] { return askClock(hertz); }, port->_isLitAnew ? kOnce : kLast);      // whoever asks for the kernel's text waits for this, and it is tried again
     if (answer == ClockAnswer::yes) {
         port->_pair->clockWasSet();
         return answer;
@@ -1168,7 +1168,7 @@ IOReturn BroadcomBCM2712HdmiPort::light(const Timing &timing, Form form, bool is
     darken();
     if (_isFirmwares) {                                         // for good. The other port shows this picture, too, until it is ours: better black than old
         _flip.release();
-        _isFirmwares = false;
+        _isFirmwares = _isLitAnew = false;
         Compositor::Screen { _screen.pixels, _screen.width, _screen.height, _screen.rowBytes }.black();
     }
     _shown.width = timing.h.active;
@@ -1177,12 +1177,25 @@ IOReturn BroadcomBCM2712HdmiPort::light(const Timing &timing, Form form, bool is
     for (uint32_t i = 0; i < _count; i++) {
         Compositor::Screen { pixels(i), _shown.width, _shown.height, _shown.rowBytes }.black();
     }
+    if (const IOReturn why = lightPages(timing, form, _addresses[0]); why != kIOReturnSuccess) {
+        return why;
+    }
+    _judge.lit(timing, isOnly || _firmwares.is(timing), _firmwares.rate, _isScrambled, _world.microseconds());
+    Log("port %u shows %u x %u at %u Hz", _place.number, _shown.width, _shown.height, PortMode::of(timing, form).rate());
+    picture = _shown;
+    picture.pixels = pixels(0);
+    return kIOReturnSuccess;
+}
+
+/// The port is dark, and its pictures are as _shown says, the first one at `first`: lists, mode and signal
+IOReturn BroadcomBCM2712HdmiPort::lightPages(const Timing &timing, Form form, uint64_t first)
+{
     lockPort();                                                 // from here on, as the place in the row buffer is chosen by the other port's
-    if (__c11_atomic_load(&_isLeaving, __ATOMIC_ACQUIRE)) {
+    if (isLeaving()) {
         unlockPort();
         return kIOReturnNotReady;
     }
-    if (const auto why = _flip.begin(_place.number, _addresses[0], _addresses[1], _shown.width, _shown.height, _shown.rowBytes, _addresses[2]); why != PictureFlip<Unit>::Refusal::none) {
+    if (const auto why = _flip.begin(_place.number, first, _addresses[1], _shown.width, _shown.height, _shown.rowBytes, _addresses[2]); why != PictureFlip<Unit>::Refusal::none) {
         unlockPort();
         Log("port %u: %s", _place.number, _flip.text(why));
         return kIOReturnDeviceError;
@@ -1215,10 +1228,38 @@ IOReturn BroadcomBCM2712HdmiPort::light(const Timing &timing, Form form, bool is
     _asks = 0;
     _said = kNoAnswer;
     _saysLeftAlone = false;
-    _judge.lit(timing, isOnly || _firmwares.is(timing), _firmwares.rate, _isScrambled, _world.microseconds());
-    Log("port %u shows %u x %u at %u Hz", _place.number, _shown.width, _shown.height, mode.rate());
-    picture = _shown;
-    picture.pixels = pixels(0);
+    return kIOReturnSuccess;
+}
+
+/// By the monitor's own list, which has more than one rate for a size perhaps
+bool BroadcomBCM2712HdmiPort::isTextMode(const Timing &timing) const
+{
+    return hasText() && !_isLeft && _firmwares.is(timing) && canShow(timing) && PictureList::isPossible(_address, timing.h.active, timing.v.active, _screen.rowBytes);
+}
+
+/// The kernel's screen is page 0 again, as it was at the start, with a list of ours. What the kernel has written since this was called before stays, also if nobody saw it; else the screen begins empty, and
+/// so does what the kernel knows of it. As in the firmware's own mode the monitor is not asked what it makes of it
+IOReturn BroadcomBCM2712HdmiPort::lightText(const Timing &timing)
+{
+    if (!isTextMode(timing)) {
+        return kIOReturnUnsupported;
+    }
+    if (!_isLitAnew) {
+        _firmware->beforePicture();                             // no picture of WindowServer's has ended the text perhaps, but another mode has made its memory black
+    }
+    darken();
+    _isFirmwares = _isLitAnew = true;
+    _shown = _screen;
+    for (uint32_t i = _firmware->canTextWrite() ? 1 : 0; i < _count; i++) {
+        const Compositor::Screen page { pixels(i), _shown.width, _shown.height, _shown.rowBytes };
+        page.black();
+    }
+    if (const IOReturn why = lightPages(timing, kRGB8, _address); why != kIOReturnSuccess) {
+        return why;
+    }
+    _firmwares.rate = PortMode::of(timing, kRGB8).rate();
+    _firmware->textAgain();
+    Log("port %u shows the kernel's text again, %u x %u at %u Hz", _place.number, _shown.width, _shown.height, _firmwares.rate);
     return kIOReturnSuccess;
 }
 
@@ -1265,7 +1306,7 @@ void BroadcomBCM2712HdmiPort::darken()
     _isLit = _isScrambled = false;
     unlockPort();
     if (_isFirmwares) {                                         // the other monitor may show the same pictures, with our lists or the firmware's, and nobody draws there now
-        for (uint32_t i = 0; i < _count; i++) {
+        for (uint32_t i = _isLitAnew && _firmware->canTextWrite() ? 1 : 0; i < _count; i++) {       // the kernel's text comes back with the light
             Compositor::Screen { pixels(i), _screen.width, _screen.height, _screen.rowBytes }.black();
         }
     }
@@ -1478,7 +1519,7 @@ BroadcomBCM2712DisplayPort::Shown BroadcomBCM2712HdmiPort::watch()
     const char *why = _flip.text(change);
     lockSound();                                                // no step of the sound's is on its way then, and none comes after it
     _isGone = !isSending();
-    if (_isFirmwares && !_isAlone) {
+    if (_isFirmwares && !_isAlone && !_isLitAnew) {
         if (_drawn != 0) {
             Compositor::Screen { pixels(0), _screen.width, _screen.height, _screen.rowBytes }.copyFrom(pixels(_drawn));
             _drawn = 0;
@@ -1489,7 +1530,7 @@ BroadcomBCM2712DisplayPort::Shown BroadcomBCM2712HdmiPort::watch()
     } else if (_isGone || _wasOther) {
         _flip.leaveWith(_drawn);                                // the framebuffer draws there from now on, and WindowServer may have its own picture back
         _isLeft = true;
-        _isGone = _isGone || _isAlone;                          // it may show the firmware's memory again: better no screen for macOS than one that nobody sees
+        _isGone = _isGone || _isAlone || _isLitAnew;            // it may show the firmware's memory again: better no screen for macOS than one that nobody sees
         Log("port %u is left as it is: %s", _place.number, why);
     } else {
         _wasOther = true;

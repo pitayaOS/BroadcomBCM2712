@@ -498,9 +498,10 @@ void BroadcomBCM2712Display::watchPort(OSObject *owner, IOTimerEventSource *time
     that->waitForCopy();                                // the port is promised that it is never looked at between turn() and wrote()
     using Shown = BroadcomBCM2712DisplayPort::Shown;
     const Shown shown = that->_port->watch();
+    that->offerText();                                  // the port may have been left just now
     if (that->_state.isWaiting && that->wantedPicture() != nullptr) {
         that->run(that->_state.firstPicture());
-    } else if (that->_state.isPutOff ? now() >= that->_anewAt : shown != Shown::right && that->_state.lit && that->_state.plugged) {
+    } else if (that->_state.isPutOff ? now() >= that->_anewAt : shown != Shown::right && (that->_state.lit || that->_state.isAsked) && that->_state.plugged) {
         if (that->_state.isPutOff && that->_waits >= kMostWaits && that->_port->isMute()) {      // it is off, so this says nothing of the mode. Whenever it answers it has all its tries
             that->_waits = kMostWaits;
             that->_anewAt = now() + 2000ull * kRestMilliseconds;
@@ -552,11 +553,13 @@ void BroadcomBCM2712Display::look()
         _port->giveUp(_plug.count);
     }
     // Whoever ends the wait for the first picture is watchPort()
-    const bool hasText = _watch != nullptr && _monitor.modeCount != 0 && _painting.isTextThere() && _port->wouldEndText(_monitor.modes[0].timing), wasWaiting = _state.isWaiting;
+    const bool hasText = _state.isAsked ? textMode() != Display::Monitor::kMostModes : _watch != nullptr && _monitor.modeCount != 0 && _painting.isTextThere() && _port->wouldEndText(_monitor.modes[0].timing);
+    const bool wasWaiting = _state.isWaiting;
     run(_state.look(_pluggings, _monitor.modeCount != 0 ? Display::modeNumber(Display::kRGB8, frame::numberOfMode(0)) : 0, hasText));
     if (_state.isWaiting && !wasWaiting) {
         Log("the kernel's text stays on the screen until macOS's first picture");
     }
+    offerText();
 }
 
 /// What the monitor and the port can both do. The colour is always RGB with 8 bits so far, so a mode that only fits through the cable in another form is not offered
@@ -612,6 +615,21 @@ void BroadcomBCM2712Display::run(const Display::Steps &steps)
                 lightHasFailed(why == kIOReturnNotReady, why == kIOReturnTimeout);
                 return;
             }
+            break;
+        case Step::text:
+            if (const IOReturn why = textMode() != Display::Monitor::kMostModes ? _port->lightText(_monitor.modes[textMode()].timing) : kIOReturnUnsupported; why != kIOReturnSuccess) {
+                _state.isAsked = why == kIOReturnTimeout || why == kIOReturnNotReady;
+                if (_state.isAsked) {
+                    lightHasFailed(false, true);        // nobody has refused anything: once more in two seconds, for as long as it takes
+                } else {
+                    Log("the port does not show the kernel's text: 0x%x", why);
+                    run(_state.failed(_isAnnounced));   // macOS's own mode comes after the rest
+                }
+                return;
+            }
+            _painting.start(true);
+            _retries = _waits = 0;
+            _litAt = 0;
             break;
         case Step::darken:
             _port->darken();
@@ -934,6 +952,153 @@ void BroadcomBCM2712Display::empty()
 {
     forgetPicture(PictureKind::TakenAway);
     blacken();
+}
+
+#pragma mark - The kernel's text again
+
+// WindowServer ends the kernel's text with its first picture. If it goes, and none comes after it, its last picture would stay for good, and a login at the console be written where nobody sees it. So root may ask for the text.
+// From then on all is as after a start with text on the screen: PortState::isWaiting. Nothing of this runs before somebody asks, but for offerText()
+
+/// Whether this is a program's connection to a driver, and the program WindowServer
+static bool isWindowServers(IORegistryEntry *entry)
+{
+    static constexpr char kName[] = ", WindowServer";                   // "pid 138, WindowServer"
+    if (OSDynamicCast(IOUserClient, entry) == nullptr) {
+        return false;
+    }
+    OSObject *creator = entry->copyProperty("IOUserClientCreator");
+    const OSString *const who = OSDynamicCast(OSString, creator);
+    const bool is = who != nullptr && who->getLength() >= sizeof(kName) - 1 && strcmp(who->getCStringNoCopy() + who->getLength() - (sizeof(kName) - 1), kName) == 0;
+    OSSafeReleaseNULL(creator);
+    return is;
+}
+
+/// The firmware's mode, by its place in the monitor's list, if the port can show the kernel's text in it; else kMostModes. Whoever ends the wait for the next picture is watchPort()
+uint32_t BroadcomBCM2712Display::textMode() const
+{
+    uint32_t i = 0;
+    while (i < _monitor.modeCount && !_port->isTextMode(_monitor.modes[i].timing)) {
+        i++;
+    }
+    return _watch != nullptr && i < _monitor.modeCount ? i : Display::Monitor::kMostModes;
+}
+
+/// For whoever wants to know it before he asks
+void BroadcomBCM2712Display::offerText()
+{
+    const bool isPossible = textMode() != Display::Monitor::kMostModes;
+    if (isPossible == _offersText) {
+        return;
+    }
+    _offersText = isPossible;
+    if (isPossible) {
+        setProperty("Text Console Supported", true);
+    } else {
+        removeProperty("Text Console Supported");
+    }
+}
+
+/// Whether WindowServer has this display open, or nobody can say. Without the gate, as whoever looks through the registry
+bool BroadcomBCM2712Display::isServed() const
+{
+    OSIterator *clients = getClientIterator();          // of a list of its own, which does not change
+    bool is = clients == nullptr;
+    while (OSObject *client = is ? nullptr : clients->getNextObject()) {
+        is = isWindowServers(OSDynamicCast(IORegistryEntry, client));
+    }
+    OSSafeReleaseNULL(clients);
+    return is;
+}
+
+/// "Text Console", without the gate. A WindowServer that comes after the look finds the display as after a start: its first picture ends the text. One that has given a picture since is seen by its swaps.
+/// If the firmware is silent the port tries on by itself, and whoever asks again hears of it. In the dark the display is switched on as WindowServer would do it, since nobody else does, and that is waited for, a second at most
+IOReturn BroadcomBCM2712Display::askForText()
+{
+    IOReturn result = kIOReturnNotReady;
+    uint64_t swaps = 0;
+    withGate([&] { result = bringText(false, swaps); });
+    if (result != kIOReturnBusy) {
+        return result;
+    }
+    OSDictionary *match = serviceMatching("BroadcomBCM2712Display");
+    OSIterator *all = match != nullptr ? getMatchingServices(match) : nullptr;          // the other port's display is WindowServer's, too
+    bool isFree = !isServed(), isComing = false;
+    while (OSObject *one = all != nullptr && isFree ? all->getNextObject() : nullptr) {
+        auto *display = OSDynamicCast(BroadcomBCM2712Display, one);
+        isFree = display == nullptr || !display->isServed();
+    }
+    OSSafeReleaseNULL(all);
+    if (isFree) {
+        bool isDark = false;
+        withGate([&] {
+            result = bringText(true, swaps);
+            isDark = _state.dark;
+            isComing = _state.isAsked;
+        });
+        if (result == kIOReturnNotReady && isDark) {
+            (void)setAPIPowerState(1, nullptr);
+        }
+        for (unsigned n = 0; isDark && result == kIOReturnNotReady && n < 10; n++) {
+            IOSleep(100);
+            withGate([&] {
+                result = !_isStopped && _port->showsText() ? kIOReturnSuccess : kIOReturnNotReady;
+                isDark = !_state.isPutOff;              // else it was tried, and is tried again later
+            });
+        }
+    }
+    all = match != nullptr && isComing ? getMatchingServices(match) : nullptr;
+    while (OSObject *one = all != nullptr ? all->getNextObject() : nullptr) {
+        if (auto *display = OSDynamicCast(BroadcomBCM2712Display, one); display != nullptr && display != this) {
+            display->leaveBlack();
+        }
+    }
+    OSSafeReleaseNULL(all);
+    OSSafeReleaseNULL(match);
+    return result;
+}
+
+/// With the gate closed. `isFree`: no WindowServer was there since `swaps` was given, and the text may come. Else nothing is touched, and kIOReturnBusy says that it has to be looked for
+IOReturn BroadcomBCM2712Display::bringText(bool isFree, uint64_t &swaps)
+{
+    waitForCopy();
+    if (!_isStopped && _port->showsText()) {
+        return kIOReturnSuccess;
+    }
+    if (_isStopped || textMode() == Display::Monitor::kMostModes) {
+        return kIOReturnUnsupported;
+    }
+    if (!isFree || swaps != _firstSwaps.count() || swapparts::firstOf(this) != nullptr) {
+        swaps = _firstSwaps.count();
+        return kIOReturnBusy;
+    }
+    if (!_state.plugged || (_state.isPutOff && _state.isAsked) || _port->isLeaving()) {         // the rest after a monitor that went, or the next try, is to come. The last: better the old picture than none
+        return kIOReturnNotReady;
+    }
+    run(_state.textAgain());
+    return _port->showsText() ? kIOReturnSuccess : kIOReturnNotReady;
+}
+
+/// The other port's display, when the text has come back at its own: WindowServer's last picture goes, and nothing else. Without the gate
+void BroadcomBCM2712Display::leaveBlack()
+{
+    uint64_t swaps = 0;
+    withGate([&] { swaps = _firstSwaps.count(); });
+    if (isServed()) {
+        return;
+    }
+    withGate([&] {
+        waitForCopy();
+        if (_isStopped || _kind.isAsBefore || !_painting.hadPicture() || swaps != _firstSwaps.count() || swapparts::firstOf(this) != nullptr) {
+            return;
+        }
+        Display::Steps steps;
+        steps.add(Display::Step::complete);
+        if (_state.lit) {
+            steps.add(Display::Step::black);
+        }
+        steps.add(Display::Step::forget);               // also in the dark: it would come with the waking
+        run(steps);
+    });
 }
 
 #pragma mark - Mode, size and power, as macOS sets them
@@ -1341,25 +1506,18 @@ void BroadcomBCM2712Display::prepareFill()
 /// looked through, and `is` stays as it was
 bool BroadcomBCM2712Display::findGPU(bool &is)
 {
-    static constexpr char kName[] = ", WindowServer";                   // "pid 138, WindowServer"
     IORegistryIterator *const all = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
     bool isFound = false, isSure = false;
     for (unsigned round = 0; all != nullptr && !isFound && !isSure && round < 8; round++) {
         all->reset();
         while (IORegistryEntry *const entry = isFound ? nullptr : all->getNextObject()) {
-            if (OSDynamicCast(IOUserClient, entry) == nullptr) {
-                continue;
-            }
-            OSObject *creator = entry->copyProperty("IOUserClientCreator");
-            const OSString *const who = OSDynamicCast(OSString, creator);
-            if (who != nullptr && who->getLength() >= sizeof(kName) - 1 && strcmp(who->getCStringNoCopy() + who->getLength() - (sizeof(kName) - 1), kName) == 0) {
+            if (isWindowServers(entry)) {
                 IORegistryEntry *driver = entry->copyParentEntry(gIOServicePlane);      // held: it may be going just now
                 OSObject *metal = driver != nullptr ? driver->copyProperty("MetalPluginName") : nullptr;
                 isFound = metal != nullptr;
                 OSSafeReleaseNULL(metal);
                 OSSafeReleaseNULL(driver);
             }
-            OSSafeReleaseNULL(creator);
         }
         isSure = all->isValid();                        // else it ended early, somewhere
     }
@@ -2188,6 +2346,9 @@ unsigned BroadcomBCM2712Display::receive(const swapparts::Swap &swap)
             }
             _pictureSwap = swap.number;
             _isOwed = _isLoose = false;                         // this one is new and whole
+            if (surface != nullptr) {
+                _state.isAsked = _state.isLeftAlone = false;    // a WindowServer is there again
+            }
             if (surface != nullptr && _state.isWaiting) {       // the port gets its mode once this swap is over
                 _watch->setTimeoutUS(1'000);
             }
@@ -2514,6 +2675,9 @@ IOReturn BroadcomBCM2712Display::setProperties(OSObject *properties)
     if (given != nullptr && !_isStopped && given->getObject("Save Shown") != nullptr) {
         return IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess ? kIOReturnNotPrivileged
                                                                                                                       : getWorkLoop()->runAction(&BroadcomBCM2712Display::saveShown, this, given);
+    }
+    if (OSObject *const asked = given != nullptr && !_isStopped ? given->getObject("Text Console") : nullptr; asked != nullptr) {
+        return IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess ? kIOReturnNotPrivileged : asked != kOSBooleanTrue ? kIOReturnBadArgument : askForText();
     }
     if (!(_hasSwitches || _filmWay != 0) || _isStopped || given == nullptr ||
         (given->getObject("Show Straight") == nullptr && given->getObject("Pointer Layer") == nullptr && given->getObject("Take Films") == nullptr)) {

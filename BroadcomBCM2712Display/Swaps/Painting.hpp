@@ -10,13 +10,17 @@ namespace swapparts {
 
 struct Paint {
     bool draw = false;
-    bool firstPicture = false; // said once in the life of a display, before anything is drawn
+    bool firstPicture = false; // said once after each start(), before anything is drawn
 };
 
 // All with the gate closed.
 class Painting {
 public:
-    void start(bool kernelText) { text_ = kernelText; }
+    // Also when the kernel's text has come back: the next picture is the first one again.
+    void start(bool kernelText) {
+        text_ = kernelText;
+        hadPicture_ = false;
+    }
 
     // Before each drawing. hasPicture: one is wanted. screenLost: the screen
     // has not been painted since it lost what was on it.

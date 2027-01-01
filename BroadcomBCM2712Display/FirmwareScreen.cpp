@@ -96,4 +96,23 @@ void FirmwareScreen::beforePicture()
     __atomic_store_n(&canTextWrite_, false, __ATOMIC_RELEASE);
 }
 
+void FirmwareScreen::textAgain()
+{
+    IOPlatformExpert *platform = IOService::getPlatform();
+    if (canTextWrite() || platform == nullptr) {
+        return;
+    }
+    // Said before it is so: the first character may come at once.
+    __atomic_store_n(&canTextWrite_, true, __ATOMIC_RELEASE);
+    // The kernel keeps the letters of its screen, and when it scrolls draws only what differs
+    // from them, but its picture is not there any more. So it begins with an empty screen. Not in
+    // a start without text, where the same would bring Apple's progress picture.
+    PE_Video video = {};
+    if (platform->getConsoleInfo(&video) == kIOReturnSuccess && video.v_display == 0) {
+        platform->setConsoleInfo(nullptr, kPEReleaseScreen);
+        platform->setConsoleInfo(nullptr, kPEAcquireScreen);
+    }
+    platform->setConsoleInfo(nullptr, kPEEnableScreen);
+}
+
 } // namespace screen

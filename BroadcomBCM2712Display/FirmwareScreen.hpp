@@ -71,6 +71,11 @@ public:
     // done. On an ordinary thread only: it waits for the console's locks.
     void beforePicture();
 
+    // The other way round, when nobody draws in this screen any more: the kernel's text goes on
+    // in it, from an empty screen. Only for a display whose takeOver() was told of the text. On an
+    // ordinary thread, too.
+    void textAgain();
+
 private:
     IOMemoryDescriptor *memory_ = nullptr;
     IOMemoryMap *map_ = nullptr;

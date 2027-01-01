@@ -101,6 +101,10 @@ public:
     uint32_t row() const override { return _flip.isAdopted() ? _flip.line(_place.number) : ~0u; }
     uint32_t late() const override { return _flip.late(); }
     void endConsole() override;
+    bool isTextMode(const Display::Timing &timing) const override;
+    bool showsText() const override { return _isFirmwares && _isLit && !_isLeft && hasText() && _firmware->canTextWrite(); }
+    IOReturn lightText(const Display::Timing &timing) override;
+    bool isLeaving() const override { return __c11_atomic_load(&_isLeaving, __ATOMIC_ACQUIRE); }
     IOReturn callPlatformFunction(const OSSymbol *name, bool mayWait, void *a, void *b, void *c, void *d) override;
 
     static constexpr uint64_t kBlocks = 0x107c400000;
@@ -248,6 +252,7 @@ private:
     bool _isAlone;                                  ///< The firmware showed other memory at this port, or none: since the start it has lists of ours, and the firmware's list is nothing to go back to
     bool _isTextOurs;                               ///< And picture number 0 of the firmware's mode is the kernel's screen all the same, by our list
     bool _isFirmwares;                              ///< The firmware's mode runs yet: its picture is number 0, ours number 1
+    bool _isLitAnew;                                ///< And it was lit by lightText(), with lists of ours alone: the firmware's is nothing to go back to
     bool _isLit, _isScrambled;
     uint32_t _drawn;                                ///< Below _count: the picture that is drawn in
     bool _isWritten;                                ///< Since turn() gave it
@@ -301,6 +306,7 @@ private:
     void mendSignal();
     Shown searchWord();
     bool beginAnew(bool tellsAgain);
+    IOReturn lightPages(const Display::Timing &timing, Display::Form form, uint64_t first);
     static IOReturn systemSays(void *target, void *, UInt32 message, IOService *, void *, vm_size_t);
     void leave();
     const char *takeEmpty(uint64_t base, uint32_t number, const BroadcomBCM2712HdmiPort &lit);

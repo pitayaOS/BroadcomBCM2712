@@ -20,8 +20,8 @@ namespace {
 
 using namespace Display;
 
-enum Event { pullOut, plugIn, swapQuickly, timerEnds, goDark, wake, firstMode, secondMode, picture, nextLightFails, forgets, nextIsNotReady, kEvents };
-const char *const kNames[kEvents] = { "pullOut", "plugIn", "swapQuickly", "timerEnds", "goDark", "wake", "firstMode", "secondMode", "picture", "nextLightFails", "forgets", "nextIsNotReady" };
+enum Event { pullOut, plugIn, swapQuickly, timerEnds, goDark, wake, firstMode, secondMode, picture, nextLightFails, forgets, nextIsNotReady, askForText, kEvents };
+const char *const kNames[kEvents] = { "pullOut", "plugIn", "swapQuickly", "timerEnds", "goDark", "wake", "firstMode", "secondMode", "picture", "nextLightFails", "forgets", "nextIsNotReady", "askForText" };
 
 struct World {
     PortState state;
@@ -35,6 +35,7 @@ struct World {
     unsigned restsSinceOut = 1;
     bool hasText = false;                                               ///< The firmware's picture is on yet, with the kernel's text
     bool isMissed = false;                                              ///< macOS has been told that the monitor went, and has not switched the display off since
+    bool isDeserted = false;                                            ///< WindowServer has gone, and somebody has asked for the text since
     const char *wrong = nullptr;
 
     void must(bool right, const char *what) { wrong = right || wrong != nullptr ? wrong : what; }
@@ -83,10 +84,27 @@ struct World {
                     run(state.failed(told));
                     return;
                 }
+                must(!state.isAsked, "the kernel's text was asked for, and macOS's mode comes");
                 hasText = false;
                 signal = true;
                 shownMode = state.mode;
                 isBlack = false;
+                break;
+            case Step::text:
+                must(!state.dark && state.plugged, "text while dark or unplugged");
+                must(!waiting && !oldLayer, "something of the WindowServer that has gone is left");
+                must(published && size == state.mode, "text before the properties are right");
+                must(!hasText || signal, "the kernel's text on a port that is off");
+                if (isNotReady || lightFails) {                         // as BroadcomBCM2712Display::run()
+                    hasFailed = true;
+                    const bool isOnlyNow = isNotReady;
+                    isNotReady = lightFails = false;
+                    state.isAsked = isOnlyNow;
+                    run(isOnlyNow && told ? state.putOff() : state.failed(told));
+                    return;
+                }
+                hasText = signal = true;
+                shownMode = 99;
                 break;
             case Step::darken:
                 must(signal || hasFailed, "darken twice");
@@ -125,7 +143,8 @@ struct World {
                 must(!published && size == 0, "told out too early");
                 told = false;
                 restsSinceOut = 0;
-                isMissed = !state.dark;
+                isMissed = !state.dark && !isDeserted;
+                must(state.awaitsDark == isMissed, "it waits for a WindowServer that is not there, or not for one that is");
                 break;
             case Step::tellPower:
                 break;
@@ -138,7 +157,7 @@ struct World {
 
     void look()
     {
-        run(state.look(plugs, preferred(), hasText));
+        run(state.look(plugs, preferred(), hasText || state.isAsked));
         must(!state.plugged || plugs == state.plug, "another monitor was not noticed");
     }
 
@@ -179,12 +198,22 @@ struct World {
             const uint32_t id = event == firstMode ? 1 : 2;
             const bool isNew = id != state.mode;
             if (state.plugged && (refused >> id & 1) == 0) {
+                isDeserted = isDeserted && !isNew;
                 run(state.setMode(id));
                 must(!isNew || !signal || isBlack, "something old is left beside the new picture");
             }
             break;
         }
+        case askForText:                                                // as BroadcomBCM2712Display::bringText()
+            if (state.plugged && !hasText && !(state.isPutOff && state.isAsked)) {
+                const bool fails = isNotReady || lightFails;
+                isDeserted = true;
+                run(state.textAgain());
+                must(state.dark || fails || hasText, "it was asked for, and is not there");
+            }
+            break;
         case picture:
+            state.isAsked = state.isLeftAlone = isDeserted = false;     // as receive()
             oldLayer = true;
             if (state.isWaiting) {
                 run(state.firstPicture());
@@ -216,6 +245,7 @@ struct World {
         must(signal == (state.plugged && !state.dark && !state.isPutOff), "the signal is not what it should be");
         must(!state.isPutOff || (state.plugged && !state.dark), "put off, and nobody wants a picture");
         must(signal == (state.lit || state.isWaiting) && !(state.lit && state.isWaiting), "lit is wrong");
+        must(!(state.isAsked && state.lit), "macOS's mode, and the kernel's text was asked for");
         must(state.isWaiting == hasText, "the kernel's text went without a reason, or stays for ever");
         must(!signal || state.isWaiting || shownMode == state.mode, "another mode is shown than the one published");
         must(told == state.plugged && told == published, "macOS believes something else");
@@ -276,7 +306,7 @@ std::vector<Step> list(const Steps &steps) { return { steps.step, steps.step + s
         how += std::string(" ") + kNames[event];
     }
     XCTAssertEqual(wrong, "", @"%s, after%s", wrong.c_str(), how.c_str());
-    XCTAssertEqual(tried, 2985984ul);
+    XCTAssertEqual(tried, 4826809ul);
 }
 
 /// The same from the start of a port at which the kernel's text is to be seen: it stays until WindowServer gives a picture, wants another mode or the dark, or the monitor goes
@@ -294,7 +324,7 @@ std::vector<Step> list(const Steps &steps) { return { steps.step, steps.step + s
         how += std::string(" ") + kNames[event];
     }
     XCTAssertEqual(wrong, "", @"%s, after%s", wrong.c_str(), how.c_str());
-    XCTAssertEqual(tried, 248832ul);
+    XCTAssertEqual(tried, 371293ul);
 }
 
 - (void)testTheKernelsTextStaysUntilTheFirstPicture
@@ -308,6 +338,44 @@ std::vector<Step> list(const Steps &steps) { return { steps.step, steps.step + s
     (void)dark.look(1, 7, true);
     XCTAssertTrue((list(dark.power(true)) == std::vector { Step::tellPower, Step::complete, Step::black, Step::darken, Step::forget }) && !dark.isWaiting);
     XCTAssertEqual(dark.firstPicture().count, 0u);
+}
+
+/// WindowServer has gone, and root asks for the text
+- (void)testTheKernelsTextComesBack
+{
+    const std::vector again { Step::complete, Step::forget, Step::text };
+    PortState state;
+    (void)state.look(1, 7);
+    XCTAssertTrue((list(state.textAgain()) == again) && state.isWaiting && !state.lit && state.mode == 7);
+    XCTAssertTrue((list(state.firstPicture()) == std::vector { Step::complete, Step::light, Step::paint }) && state.lit && !state.isWaiting);      // as after a start
+    state.isAsked = state.isLeftAlone = false;                          // as receive() has done just before
+
+    (void)state.textAgain();                                            // the dark, and a light that says nothing of the text
+    XCTAssertTrue((list(state.power(true)) == std::vector { Step::tellPower, Step::complete, Step::black, Step::darken, Step::forget }) && !state.isWaiting);
+    XCTAssertTrue((list(state.power(false)) == std::vector { Step::tellPower, Step::text }) && state.isWaiting && !state.lit);
+
+    (void)state.look(1, 0);                                             // pulled out and plugged in. Nobody is there who could switch the display off
+    XCTAssertTrue(!state.isWaiting && state.restOver());
+    XCTAssertTrue((list(state.look(2, 8, true)) == std::vector { Step::forget, Step::publish, Step::setSize, Step::text, Step::tellIn }) && state.isWaiting && !state.lit);
+    (void)state.look(2, 0);
+    XCTAssertTrue(state.restOver());
+    XCTAssertTrue((list(state.look(3, 9, false)) == std::vector { Step::forget, Step::publish, Step::setSize, Step::light, Step::black, Step::tellIn }) && !state.isAsked && state.lit);      // one without the mode
+    (void)state.look(3, 0);
+    XCTAssertTrue(state.restOver());                                    // and still nobody is there
+    (void)state.look(4, 9);
+    (void)state.textAgain();
+    state.isAsked = false;                                              // the port has refused it, as in run()
+    (void)state.failed(true);
+    XCTAssertTrue(state.restOver());
+    (void)state.look(4, 9);
+
+    (void)state.power(true);                                            // asked for in the dark: with the waking
+    XCTAssertTrue((list(state.textAgain()) == std::vector { Step::complete, Step::forget }) && !state.isWaiting);
+    XCTAssertTrue((list(state.power(false)) == std::vector { Step::tellPower, Step::text }) && state.isWaiting);
+    XCTAssertTrue((list(state.putOff()) == std::vector { Step::darken }) && !state.isWaiting && state.isPutOff);       // the firmware is silent
+    XCTAssertTrue((list(state.again()) == std::vector { Step::complete, Step::text }) && state.isWaiting && !state.isPutOff);
+    XCTAssertTrue((list(state.again()) == std::vector { Step::complete, Step::text }) && state.isWaiting);             // the signal has gone
+    XCTAssertTrue((list(state.setMode(4)) == std::vector { Step::complete, Step::forget, Step::setSize, Step::light, Step::black }) && state.lit && !state.isAsked && !state.isWaiting);
 }
 
 /// The monitor does not take the word about the scrambling, at a waking, for another mode and when it is lit anew: macOS hears nothing of it

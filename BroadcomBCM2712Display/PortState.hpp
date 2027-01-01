@@ -32,6 +32,7 @@ enum class Step : uint8_t {
     tellIn, tellOut,    ///< hotPlug_notify(1), hotPlug_notify(0)
     tellPower,          ///< powerstate_notify(true, dark)
     rest,               ///< Start the timer; when it ends: restOver(), then look() again
+    text,               ///< port->lightText(): the firmware's mode, and the kernel's text in it. If it fails: as with light
 };
 
 struct Steps {
@@ -47,11 +48,14 @@ public:
     bool awaitsDark = false;            ///< macOS has been told that the monitor has gone, and has not switched the display off yet
     bool isPutOff = false;              ///< Dark for a moment, though macOS wants a picture: the monitor was not ready to be told of the mode. again() has to come
     bool isWaiting = false;             ///< The port still shows the firmware's picture, in its mode, with the kernel's text in it, and not `mode`: that comes with WindowServer's first picture. `lit` is false until then
+    bool isAsked = false;               ///< Somebody has asked for the kernel's text, as no WindowServer is there: it comes whenever `mode` would, until there is a picture. Then isWaiting, and never `lit`
+    bool isLeftAlone = false;           ///< As long as nobody is there who would switch the display off: since somebody has asked for that text, until there is a picture, or macOS sets a mode
     uint32_t rests = 0;                 ///< How often the timer has run for that
     uint32_t plug = 0, mode = 0;        ///< Which plugging-in it was; the current mode's number, 0 without a monitor. Any number that is another one for another timing or colour
 
     /// What the port says now. `preferred` is the first mode's number, 0 if there is no monitor or none of its modes can be shown.
-    /// `hasText`: the kernel's text is to be seen at the port, and would not be in that mode. It stays then until firstPicture(): if macOS never gets that far, that text says why
+    /// `hasText`: the kernel's text is to be seen at the port, and would not be in that mode. It stays then until firstPicture(): if macOS never gets that far, that text says why.
+    /// With isAsked: the port can show it
     Steps look(uint32_t nowPlug, uint32_t preferred, bool hasText = false)
     {
         Steps s;
@@ -65,6 +69,10 @@ public:
             s.add(Step::publish);
             s.add(Step::setSize);
             isWaiting = !dark && hasText;
+            isAsked = isAsked && hasText;
+            if (isWaiting && isAsked) {
+                s.add(Step::text);
+            }
             if (!dark && !hasText) {
                 s.add(Step::light);
                 s.add(Step::black);
@@ -85,6 +93,19 @@ public:
             s.add(Step::light);
             s.add(Step::paint);
             lit = true;
+        }
+        return s;
+    }
+
+    /// WindowServer has gone, and somebody wants the kernel's text in place of its last picture. In the dark it comes with the waking. Without a monitor: refuse, do not call.
+    Steps textAgain()
+    {
+        Steps s;
+        isAsked = isLeftAlone = true;
+        s.add(Step::complete);
+        s.add(Step::forget);
+        if (!dark) {
+            lightAsked(s);
         }
         return s;
     }
@@ -119,6 +140,8 @@ public:
                 lit = isWaiting = false;
             }
             s.add(Step::forget);
+        } else if (plugged && isAsked) {
+            lightAsked(s);
         } else if (plugged) {
             s.add(Step::light);
             s.add(Step::paint);
@@ -134,6 +157,7 @@ public:
         if (number == mode) {
             return s;
         }
+        isAsked = isLeftAlone = false;  // a WindowServer is there
         mode = number;
         s.add(Step::complete);
         s.add(Step::forget);
@@ -151,7 +175,10 @@ public:
     Steps again()
     {
         Steps s;
-        if (lit || isPutOff) {
+        if (isAsked && (isPutOff || isWaiting)) {
+            s.add(Step::complete);
+            lightAsked(s);
+        } else if (lit || isPutOff) {
             s.add(Step::complete);
             if (lit) {
                 s.add(Step::darken);
@@ -169,7 +196,7 @@ public:
     {
         Steps s;
         s.add(Step::darken);
-        lit = false;
+        lit = isWaiting = false;
         isPutOff = true;
         return s;
     }
@@ -184,6 +211,13 @@ public:
     }
 
 private:
+    void lightAsked(Steps &s)
+    {
+        s.add(Step::text);
+        lit = isPutOff = false;
+        isWaiting = true;
+    }
+
     void leave(Steps &s, bool wasTold)
     {
         s.add(Step::complete);
@@ -196,7 +230,7 @@ private:
             s.add(Step::tellOut);
         }
         s.add(Step::rest);
-        awaitsDark = wasTold && !dark;
+        awaitsDark = wasTold && !dark && !isLeftAlone;
         rests = 0;
         plugged = lit = isPutOff = isWaiting = false;
         mode = 0;

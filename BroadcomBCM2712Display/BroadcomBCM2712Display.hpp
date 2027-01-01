@@ -97,7 +97,7 @@ public:
     uint64_t swap_set_color_matrix(IOMFBColorFixedMatrix *matrix, IOMFBColorMatrixFunction function, unsigned int) override;
     uint64_t set_color_filter_scale_gated(int scale) override;
 
-    /// "Show Straight" and "Pointer Layer", for root: which way the next picture goes
+    /// "Show Straight" and "Pointer Layer", for root: which way the next picture goes. "Text Console": the kernel's text again, see askForText()
     IOReturn setProperties(OSObject *properties) override;
 
 private:
@@ -142,6 +142,7 @@ private:
     uint64_t _anewAt;                           ///< With PortState's isPutOff: when again() is to come, in microseconds
     bool _isStopped;                            ///< Whoever still calls finds no monitor, and the port is left alone
     bool _isLive;                               ///< Apple's start() has returned true, and the end has not begun: only then a monitor is looked for
+    bool _offersText;                           ///< "Text Console Supported" is in the registry
     bool _isAnnounced;                          ///< macOS has been told of a monitor, and not yet that it has gone
     IOInterruptEventSource *_events;            ///< The port has something to tell
     IOTimerEventSource *_rest, *_watch;
@@ -303,6 +304,12 @@ private:
     void count(Shown which);
     void look();
     void listModes();
+    uint32_t textMode() const;
+    void offerText();
+    bool isServed() const;
+    IOReturn askForText();
+    IOReturn bringText(bool isFree, uint64_t &swaps);
+    void leaveBlack();
     uint32_t currentMode() const;
     void run(const Display::Steps &steps);
     void lightHasFailed(bool mayPass, bool isUnanswered = false);

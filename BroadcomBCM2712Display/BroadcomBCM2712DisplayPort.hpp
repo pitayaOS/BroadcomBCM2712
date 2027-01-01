@@ -114,6 +114,14 @@ public:
     virtual Shown watch() { return Shown::right; }
     /// The first picture is about to be drawn
     virtual void endConsole() = 0;
+    /// The way back, once WindowServer has gone. Whether this is the firmware's mode, and the port can show the kernel's text in it
+    virtual bool isTextMode(const Display::Timing &) const { return false; }
+    /// Whether the kernel's text is on, and to be seen at the port
+    virtual bool showsText() const { return false; }
+    /// Such a mode, and the kernel's text on, in its own memory and not in a page that somebody draws in. Until endConsole(). It fails as light() does, and darken() has to follow then, too
+    virtual IOReturn lightText(const Display::Timing &) { return kIOReturnUnsupported; }
+    /// macOS goes down, and nothing is lit any more: what is dark now stays so
+    virtual bool isLeaving() const { return false; }
 
     /// Who is woken by tell(). Null: nobody any more, and none is being woken once this returns
     void listen(IOInterruptEventSource *listener);

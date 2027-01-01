@@ -246,6 +246,11 @@ using Runner = PortRunner<World>;
         XCTAssertTrue(untilAnswered(world, since, ask) == c.is, @"%u, %u", c.takes, c.silent);
         XCTAssertEqual(asked, c.asked, @"%u, %u", c.takes, c.silent);
         XCTAssertLessThanOrEqual(world.now - since, 2'250'000u);
+        World other;                                            // as for the kernel's text, which somebody waits for
+        other.now = since;
+        uint32_t once = 0;
+        (void)untilAnswered(other, since, [&] { once++; other.now += c.takes; return ClockAnswer::none; }, kOnce);
+        XCTAssertTrue(once == (c.takes == 0 ? 8 : 1) && other.now - since <= 1'050'000);
         world.now = since + 1'200'000;                          // the time is over since another question
         XCTAssertTrue(untilAnswered(world, since, ask) == ClockAnswer::none && asked == c.asked);
     }

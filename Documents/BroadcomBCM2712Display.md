@@ -22,6 +22,7 @@ On a Pi with a D0 chip, with the driver's own ports and one monitor. It is at HD
 | Another mode while macOS runs | Works with 1920 x 1080 at 60 Hz and 3840 x 2160 at 30 and 60 Hz, also 3840 x 2160 at 60 Hz with everything drawn at twice the size |
 | Pictures without a copy | Works, with a node `vram` in the device tree and a loader that keeps that memory out of the kernel's, as planckBoot does: see "The nodes" |
 | The screen switched off and on again | Works, see "Known limits" |
+| The kernel's text back on the screen once the window server has gone | Works, for root: see "How it decides" |
 | A monitor pulled out and plugged in, or changed for another one | Works |
 | Sound over HDMI | Stereo, by a kext of its own, to which this driver lends the port: see [BroadcomBCM2712Sound](BroadcomBCM2712Sound.md) |
 
@@ -145,6 +146,16 @@ Nothing of the chip is read before the tree has said `d0`. With the driver's own
 
 **The kernel's text stays on the screen until macOS draws.** A port of the driver's own shows the firmware's picture, in the firmware's mode, until the window server gives its first picture, and only then changes to the monitor's best mode. So whoever starts without a serial line sees a start that does not get that far, a panic included. If the monitor is pulled out before that, the text does not come back. With one monitor the text is where that is, at HDMI 0 or HDMI 1. With two monitors it is at HDMI 0, and HDMI 1 is black meanwhile. HDMI 1 alone is black, too, if its mode has another size than the kernel's screen; the log says so.
 
+**Root can have the text back** once the window server has gone, for a login in text after FileVault's page for example. Without that its last picture stays. `Text Console Supported` of `BroadcomBCM2712Display` in the I/O Registry is true at the display that can do it: a port of the driver's own where the kernel's text was at the start, with a monitor that has the firmware's mode. A program of root's sets the property `Text Console` to true there. The screen goes dark for a moment, and comes back in the firmware's mode, empty, for what is written from then on. The next picture of a window server ends the text again. The answers:
+
+| Answer | What it says |
+|---|---|
+| `kIOReturnSuccess` | The text is on the screen, or was already |
+| `kIOReturnBusy` | A window server is there, and nothing is changed: ask again when it has gone |
+| `kIOReturnNotReady` | The firmware, the port or the monitor is not ready just now: ask again |
+| `kIOReturnUnsupported` | Not at this display |
+| `kIOReturnNotPrivileged`, `kIOReturnBadArgument` | Only root may ask, and only with true |
+
 **Without a graphics driver** macOS does not bring its own pictures up to date, so old content would come back on the screen. With the firmware's picture the driver mends that, for as long as the window server has nothing open at a graphics driver.
 
 ## Boot arguments
@@ -249,6 +260,7 @@ After each start the log has `screen at 0x..., memory type 0x44`, and then one o
 | `a monitor with 21 modes, the first is 3840 x 2160 at 60 Hz` | From the EDID |
 | `port 0: the monitor has 3840 x 2160, state 0x70f` | **The monitor itself says that it has the signal.** With `0x60f` it does not say that it sees the scrambling, which 4K at 60 Hz needs: expect no picture then |
 | `port 0 does not show 3840 x 2160: the firmware does not answer for the clock; it is tried again` | Said once. The port is dark and is tried every few seconds until the firmware answers. No mode is ruled out for it |
+| `port 0 shows the kernel's text again, 1920 x 1080 at 60 Hz` | Root has asked for it. A kernel whose messages are switched off at the console has this line in the system log only |
 | `HDMI 0 is ours; its monitor may go and come` | The watchdog's guard is there |
 | `the window server draws without the graphics chip: ...` | Ten seconds after the first picture, at a port of the driver's own: see "Known limits" |
 | `display 0: dark`, `display 0: awake` | macOS has switched the display off, and on |
