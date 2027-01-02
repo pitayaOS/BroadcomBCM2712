@@ -552,8 +552,8 @@ Bytes usual4K()
     ExpectList(m, "1920x1080@60");
 }
 
-/// Kept from macOS only in Recovery, with a firmware's picture of at most 1920 x 1080 that the loader has drawn at scale 1. All else that is known of the monitor stays
-- (void)testRecoveryIsNotToldTheSize
+/// Kept from macOS only in a start without a desktop, Recovery or the first one behind an installation, with a firmware's picture of at most 1920 x 1080 that the loader has drawn at scale 1. All else that is known of the monitor stays
+- (void)testAStartWithoutADesktopIsNotToldTheSize
 {
     struct Told { const char *name; bool hasEDID; uint8_t widthCm, heightCm; };
     const Bytes large = firstBlock({});
@@ -567,15 +567,15 @@ Bytes usual4K()
     unsigned hidden = 0;
     for (const auto &[bytes, told] : monitors) {
         for (const auto &picture : pictures) {
-            for (const bool isRecovery : { false, true }) {
+            for (const bool isWithoutDesktop : { false, true }) {
                 for (const bool isFirmwares : { false, true }) {
                     for (const uint32_t scale : { 0u, 1u, 2u, 255u }) {
                         Monitor m;
                         m.readFixed({ { picture.width, 0, 0, 0, false }, { picture.height, 0, 0, 0, false }, 0, 60 << 16 }, bytes.data(), static_cast<uint32_t>(bytes.size()));
-                        const Monitor::Size size = m.sizeToTell(isRecovery, isFirmwares, scale);
-                        const bool isHidden = isRecovery && isFirmwares && !picture.isLarge && scale == 1;
-                        XCTAssert(size.widthCm == (isHidden ? 0 : told.widthCm) && size.heightCm == (isHidden ? 0 : told.heightCm), @"%s, %u x %u, Recovery %d, the firmware's %d, scale %u: %u x %u cm", told.name, picture.width,
-                            picture.height, isRecovery, isFirmwares, scale, size.widthCm, size.heightCm);
+                        const Monitor::Size size = m.sizeToTell(isWithoutDesktop, isFirmwares, scale);
+                        const bool isHidden = isWithoutDesktop && isFirmwares && !picture.isLarge && scale == 1;
+                        XCTAssert(size.widthCm == (isHidden ? 0 : told.widthCm) && size.heightCm == (isHidden ? 0 : told.heightCm), @"%s, %u x %u, without a desktop %d, the firmware's %d, scale %u: %u x %u cm", told.name, picture.width,
+                            picture.height, isWithoutDesktop, isFirmwares, scale, size.widthCm, size.heightCm);
                         XCTAssert(m.hasEDID == told.hasEDID && m.widthCm == told.widthCm && m.heightCm == told.heightCm && (m.maker != 0) == told.hasEDID, @"%s: what is known of it has changed", told.name);
                         hidden += isHidden && told.widthCm != 0;
                     }

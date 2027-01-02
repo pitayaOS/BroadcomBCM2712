@@ -6,6 +6,14 @@
 //  SPDX-License-Identifier: Apache-2.0
 //
 //  What has to be done, and in which order, when a monitor comes or goes, WindowServer switches the display off or on, or asks for a mode.
+//  When the whole machine sleeps the port is off, too, whatever macOS has asked for: WindowServer may hear of a sleep too late for that, or not at all. That is no dark of macOS's: `dark` stays as it is, and nobody is told.
+//
+//  | The machine | The port | Until |
+//  |---|---|---|
+//  | runs | as `dark` says | |
+//  | asleep | is off, and nothing lights it: whoever still wants something gets it later | wakes() |
+//  | waking | is off: this may be a wake in which nobody is to see anything, and WindowServer does not know that its picture has gone | when macOS asks for the dark, root for the kernel's text, or the machine is awake for a person: isAwake() |
+//
 //  This only decides; the framebuffer does the steps, one after the other, with its gate closed. The state has changed before the first step
 //  is done, so whoever asks again meanwhile, as Apple's class does about power, gets no steps.
 //
@@ -49,6 +57,7 @@ public:
     bool isPutOff = false;              ///< Dark for a moment, though macOS wants a picture: the monitor was not ready to be told of the mode. again() has to come
     bool isWaiting = false;             ///< The port still shows the firmware's picture, in its mode, with the kernel's text in it, and not `mode`: that comes with WindowServer's first picture. `lit` is false until then
     bool isAsked = false;               ///< Somebody has asked for the kernel's text, as no WindowServer is there: it comes whenever `mode` would, until there is a picture. Then isWaiting, and never `lit`
+    enum class Machine : uint8_t { runs, asleep, waking } machine = Machine::runs;       ///< See above
     bool isLeftAlone = false;           ///< As long as nobody is there who would switch the display off: since somebody has asked for that text, until there is a picture, or macOS sets a mode
     uint32_t rests = 0;                 ///< How often the timer has run for that
     uint32_t plug = 0, mode = 0;        ///< Which plugging-in it was; the current mode's number, 0 without a monitor. Any number that is another one for another timing or colour
@@ -68,12 +77,12 @@ public:
             s.add(Step::forget);        // a swap may have brought a layer while nothing was plugged in
             s.add(Step::publish);
             s.add(Step::setSize);
-            isWaiting = !dark && hasText;
+            isWaiting = !isOff() && hasText;
             isAsked = isAsked && hasText;
             if (isWaiting && isAsked) {
                 s.add(Step::text);
             }
-            if (!dark && !hasText) {
+            if (!isOff() && !hasText) {
                 s.add(Step::light);
                 s.add(Step::black);
                 lit = true;
@@ -97,14 +106,16 @@ public:
         return s;
     }
 
-    /// WindowServer has gone, and somebody wants the kernel's text in place of its last picture. In the dark it comes with the waking. Without a monitor: refuse, do not call.
+    /// WindowServer has gone, and somebody wants the kernel's text in place of its last picture. In the dark it comes with the waking, but not if only the machine's sleep
+    /// has made it dark: whoever asks is there. Without a monitor: refuse, do not call.
     Steps textAgain()
     {
         Steps s;
+        machine = machine == Machine::waking ? Machine::runs : machine;
         isAsked = isLeftAlone = true;
         s.add(Step::complete);
         s.add(Step::forget);
-        if (!dark) {
+        if (!isOff()) {
             lightAsked(s);
         }
         return s;
@@ -133,6 +144,7 @@ public:
         s.add(Step::tellPower);
         if (dark) {
             awaitsDark = isPutOff = false;
+            machine = machine == Machine::waking ? Machine::runs : machine;        // macOS has it dark now, as in any dark
             s.add(Step::complete);
             if (lit || isWaiting) {
                 s.add(Step::black);
@@ -140,12 +152,42 @@ public:
                 lit = isWaiting = false;
             }
             s.add(Step::forget);
-        } else if (plugged && isAsked) {
-            lightAsked(s);
-        } else if (plugged) {
-            s.add(Step::light);
-            s.add(Step::paint);
-            lit = true;
+        } else {
+            lightAgain(s);
+        }
+        return s;
+    }
+
+    /// The machine falls asleep, and the port goes off if it is not. What is to be shown stays as it is. `keepsText`: the kernel's text is to be seen there, and Step::text brings it back
+    Steps fallsAsleep(bool keepsText)
+    {
+        Steps s;
+        machine = Machine::asleep;
+        isPutOff = false;               // awake it is tried anew
+        if (lit || isWaiting) {
+            s.add(Step::complete);
+            s.add(Step::black);
+            s.add(Step::darken);
+            lit = isWaiting = false;
+            isAsked = isAsked || keepsText;
+        }
+        return s;
+    }
+
+    /// It runs again. Whether isAwake() is to come
+    bool wakes()
+    {
+        machine = machine == Machine::runs || dark ? Machine::runs : Machine::waking;
+        return machine == Machine::waking;
+    }
+
+    /// It is awake for a person, and macOS has not asked for the dark: so it has the display on, and sends nothing by itself. All is as before the sleep
+    Steps isAwake()
+    {
+        Steps s;
+        if (machine == Machine::waking) {
+            machine = Machine::runs;
+            lightAgain(s);
         }
         return s;
     }
@@ -162,7 +204,7 @@ public:
         s.add(Step::complete);
         s.add(Step::forget);
         s.add(Step::setSize);
-        if (!dark) {
+        if (!isOff()) {
             s.add(Step::light);
             s.add(Step::black);
             lit = true;                 // it may have been put off
@@ -211,6 +253,23 @@ public:
     }
 
 private:
+    bool isOff() const { return dark || machine != Machine::runs; }
+
+    /// After a dark. Nothing as long as the machine sleeps
+    void lightAgain(Steps &s)
+    {
+        if (!plugged || isOff()) {
+            return;
+        }
+        if (isAsked) {
+            lightAsked(s);
+        } else {
+            s.add(Step::light);
+            s.add(Step::paint);
+            lit = true;
+        }
+    }
+
     void lightAsked(Steps &s)
     {
         s.add(Step::text);

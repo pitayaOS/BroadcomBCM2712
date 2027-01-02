@@ -144,6 +144,11 @@ bool Display::isRecovery()
     return hasProperty("/chosen", "osenvironment", 1, [](const char *text, uint32_t bytes) { return Board::hasName(text, bytes, "recoveryos"); });
 }
 
+bool Display::isAfterInstalling()
+{
+    return Board::isAfterInstallation(PE_boot_args());
+}
+
 Board Display::boardFacts(IOService *provider)
 {
     Board board;
@@ -151,7 +156,7 @@ Board Display::boardFacts(IOService *provider)
     IORegistryEntry *graphics = copyGraphicsNode(provider);
     board.hasGraphics = graphics != nullptr;
     OSSafeReleaseNULL(graphics);
-    board.isAfterInstalling = Board::isAfterInstallation(PE_boot_args());
+    board.isAfterInstalling = isAfterInstalling();
     board.isRecovery = isRecovery();
     const auto hasSize = [](const char *place, uint32_t) {
         uint64_t size = 0;

@@ -7,7 +7,7 @@
 //
 //  The matrix that WindowServer wants applied to every picture for a colour filter of the accessibility settings. It asks every display
 //  of IOMobileFramebuffer for it, also when no filter is on, and asks again with each picture as long as it is refused.
-//  This driver copies pictures as they are, so only a matrix that changes nothing is one that it applies.
+//  The driver's own ports apply it in the HDMI part (PictureColours.hpp). On the firmware's picture only a matrix that changes nothing is taken.
 //
 //  Nothing here depends on the kernel, so the unit tests run it on the Mac.
 //

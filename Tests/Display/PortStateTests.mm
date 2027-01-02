@@ -20,8 +20,8 @@ namespace {
 
 using namespace Display;
 
-enum Event { pullOut, plugIn, swapQuickly, timerEnds, goDark, wake, firstMode, secondMode, picture, nextLightFails, forgets, nextIsNotReady, askForText, kEvents };
-const char *const kNames[kEvents] = { "pullOut", "plugIn", "swapQuickly", "timerEnds", "goDark", "wake", "firstMode", "secondMode", "picture", "nextLightFails", "forgets", "nextIsNotReady", "askForText" };
+enum Event { pullOut, plugIn, swapQuickly, timerEnds, goDark, wake, firstMode, secondMode, picture, nextLightFails, forgets, nextIsNotReady, askForText, kEvents, machineSleeps = kEvents, machineRuns, machineIsAwake, kAllEvents };
+const char *const kNames[kAllEvents] = { "pullOut", "plugIn", "swapQuickly", "timerEnds", "goDark", "wake", "firstMode", "secondMode", "picture", "nextLightFails", "forgets", "nextIsNotReady", "askForText", "machineSleeps", "machineRuns", "machineIsAwake" };
 
 struct World {
     PortState state;
@@ -38,6 +38,7 @@ struct World {
     bool isDeserted = false;                                            ///< WindowServer has gone, and somebody has asked for the text since
     const char *wrong = nullptr;
 
+    bool isOff() const { return state.dark || state.machine != PortState::Machine::runs; }
     void must(bool right, const char *what) { wrong = right || wrong != nullptr ? wrong : what; }
 
     uint32_t preferred() const
@@ -67,7 +68,7 @@ struct World {
                 isBlack = !oldLayer;
                 break;
             case Step::light:
-                must(!state.dark && state.plugged, "light while dark or unplugged");
+                must(!isOff() && state.plugged, "light while dark, asleep or unplugged");
                 must(!waiting, "a swap still waits while the mode changes");
                 must(published && size == state.mode, "light before the properties are right");
                 must(!signal || shownMode != state.mode, "lit though it is lit");
@@ -91,7 +92,7 @@ struct World {
                 isBlack = false;
                 break;
             case Step::text:
-                must(!state.dark && state.plugged, "text while dark or unplugged");
+                must(!isOff() && state.plugged, "text while dark, asleep or unplugged");
                 must(!waiting && !oldLayer, "something of the WindowServer that has gone is left");
                 must(published && size == state.mode, "text before the properties are right");
                 must(!hasText || signal, "the kernel's text on a port that is off");
@@ -133,7 +134,7 @@ struct World {
             case Step::tellIn:
                 must(!told, "told in twice");
                 must(published && size != 0, "told in too early");
-                must(signal || state.dark, "told in before the signal");
+                must(signal || isOff(), "told in before the signal");
                 must(restsSinceOut > 0, "no rest between out and in");
                 must(!isMissed, "told in before macOS has switched off the display whose monitor went");
                 told = true;
@@ -209,7 +210,7 @@ struct World {
                 const bool fails = isNotReady || lightFails;
                 isDeserted = true;
                 run(state.textAgain());
-                must(state.dark || fails || hasText, "it was asked for, and is not there");
+                must(isOff() || fails || hasText, "it was asked for, and is not there");
             }
             break;
         case picture:
@@ -239,10 +240,29 @@ struct World {
             must(!signal || state.isWaiting || isBlack == !oldLayer, "lit anew, and it does not show what was there");
             break;
         }
-        case kEvents:
+        case machineSleeps: {
+            const bool wasDark = state.dark, wasTold = told, wasText = hasText;
+            const unsigned count = [&] { const Steps steps = state.fallsAsleep(hasText); run(steps); return steps.count; }();
+            must((count != 0) == (wasLit || wasText), "a port that is off is touched on the way into a sleep");
+            must(!signal && state.dark == wasDark && told == wasTold, "asleep with a signal, or macOS has heard of it");
             break;
         }
-        must(signal == (state.plugged && !state.dark && !state.isPutOff), "the signal is not what it should be");
+        case machineRuns:
+            must(state.wakes() == (state.machine == PortState::Machine::waking), "nobody looks whether the machine is awake, or for nothing");
+            must(!state.dark || state.machine == PortState::Machine::runs, "macOS has it dark, and the sleep is not over");
+            break;
+        case machineIsAwake: {
+            const bool isNow = state.machine == PortState::Machine::waking && state.plugged, fails = lightFails || isNotReady;
+            run(state.isAwake());
+            must(!isNow || fails || signal, "awake, and black");
+            must(!isNow || !signal || state.isWaiting || isBlack == !oldLayer, "awake, and it does not show what was there");
+            break;
+        }
+        case kAllEvents:
+            break;
+        }
+        must(signal == (state.plugged && !isOff() && !state.isPutOff), "the signal is not what it should be");
+        must(!state.dark || state.machine != PortState::Machine::waking, "macOS has it dark, and the sleep goes on");
         must(!state.isPutOff || (state.plugged && !state.dark), "put off, and nobody wants a picture");
         must(signal == (state.lit || state.isWaiting) && !(state.lit && state.isWaiting), "lit is wrong");
         must(!(state.isAsked && state.lit), "macOS's mode, and the kernel's text was asked for");
@@ -256,11 +276,16 @@ struct World {
 };
 
 /// Every order of `left` more events. Returns how many there are; stops at the first that goes wrong
-unsigned long tryAll(const World &world, int left, std::vector<Event> &path, std::string &wrong)
+unsigned long tryAll(const World &world, int left, std::vector<Event> &path, std::string &wrong, int events = kEvents)
 {
     if (left == 0) {                                                    // and it always ends well: the timer runs out, macOS switches on
         World end = world;
         end.lightFails = end.isNotReady = false;
+        if (events == kAllEvents) {                                     // the machine is used again, and macOS has said nothing of the dark
+            end.happens(machineRuns);
+            end.happens(machineIsAwake);
+            end.must(end.state.machine == PortState::Machine::runs, "the sleep does not end");
+        }
         end.happens(forgets);
         end.must(!end.state.isPutOff, "it stays dark");
         end.happens(goDark);
@@ -272,13 +297,13 @@ unsigned long tryAll(const World &world, int left, std::vector<Event> &path, std
         return 1;
     }
     unsigned long tried = 0;
-    for (int event = 0; event < kEvents && wrong.empty(); event++) {
+    for (int event = 0; event < events && wrong.empty(); event++) {
         World next = world;
         path.push_back(static_cast<Event>(event));
         next.happens(static_cast<Event>(event));
         wrong = next.wrong != nullptr ? next.wrong : "";
         if (wrong.empty()) {
-            tried += tryAll(next, left - 1, path, wrong);
+            tried += tryAll(next, left - 1, path, wrong, events);
         }
         if (!wrong.empty()) {
             return tried;                                               // `path` shows how
@@ -325,6 +350,64 @@ std::vector<Step> list(const Steps &steps) { return { steps.step, steps.step + s
     }
     XCTAssertEqual(wrong, "", @"%s, after%s", wrong.c_str(), how.c_str());
     XCTAssertEqual(tried, 371293ul);
+}
+
+/// The same with a machine that falls asleep and wakes at any moment: with a monitor, and with the kernel's text
+- (void)testEveryOrderOfEventsWithTheMachinesSleep
+{
+    for (const bool isText : { false, true }) {
+        World world;
+        world.hasText = world.signal = isText;
+        world.shownMode = isText ? 99 : 0;
+        world.happens(plugIn);
+        std::vector<Event> path;
+        std::string wrong, how;
+        const unsigned long tried = tryAll(world, 5, path, wrong, kAllEvents);
+        for (Event event : path) {
+            how += std::string(" ") + kNames[event];
+        }
+        XCTAssertEqual(wrong, "", @"%s, after%s", wrong.c_str(), how.c_str());
+        XCTAssertEqual(tried, 1048576ul);
+    }
+}
+
+/// WindowServer has not asked for the dark, or too late; and a wake in which nobody is to see anything
+- (void)testTheMachineSleepsWithThePictureOn
+{
+    const std::vector off { Step::complete, Step::black, Step::darken };
+    PortState state;
+    (void)state.look(1, 7);
+    XCTAssertTrue(list(state.fallsAsleep(false)) == off && !state.lit && !state.dark);
+    XCTAssertTrue(state.fallsAsleep(false).count == 0 && state.isAwake().count == 0 && state.again().count == 0 && state.setMode(8).count == 3);      // nothing lights it
+    XCTAssertTrue(state.wakes() && state.look(1, 8).count == 0 && !state.lit);
+    XCTAssertTrue((list(state.isAwake()) == std::vector { Step::light, Step::paint }) && state.lit);
+    XCTAssertTrue(state.isAwake().count == 0 && !state.wakes() && state.lit);
+
+    (void)state.fallsAsleep(false);                                     // the belated wish for the dark, before the machine is awake: from then on all is macOS's
+    XCTAssertTrue(state.wakes());
+    XCTAssertTrue((list(state.power(true)) == std::vector { Step::tellPower, Step::complete, Step::forget }) && state.dark);
+    XCTAssertTrue((list(state.power(false)) == std::vector { Step::tellPower, Step::light, Step::paint }) && state.lit, @"its light does not wait for the machine");
+
+    (void)state.power(true);                                            // dark as ever: nothing is done, and the sleep leaves nothing behind
+    XCTAssertEqual(state.fallsAsleep(false).count, 0u);
+    XCTAssertFalse(state.wakes());
+    XCTAssertTrue((list(state.power(false)) == std::vector { Step::tellPower, Step::light, Step::paint }));
+
+    (void)state.power(true);                                            // light was asked for just before the programs stood still
+    (void)state.fallsAsleep(false);
+    XCTAssertTrue((list(state.power(false)) == std::vector { Step::tellPower }) && !state.lit);
+    XCTAssertTrue(state.wakes() && (list(state.isAwake()) == std::vector { Step::light, Step::paint }));
+
+    PortState root;                                                     // who asks for the kernel's text in such a wake, and does not wait for the machine
+    (void)root.look(1, 7);
+    (void)root.fallsAsleep(false);
+    XCTAssertTrue(list(root.textAgain()) == (std::vector { Step::complete, Step::forget }) && !root.isWaiting);      // asleep nobody can ask, and nothing is lit
+    XCTAssertTrue(root.wakes() && list(root.textAgain()) == (std::vector { Step::complete, Step::forget, Step::text }) && root.isWaiting && root.isAwake().count == 0);
+
+    PortState text;                                                     // the kernel's, which nobody has asked for
+    (void)text.look(1, 7, true);
+    XCTAssertTrue(list(text.fallsAsleep(true)) == off && !text.isWaiting);
+    XCTAssertTrue(text.wakes() && (list(text.isAwake()) == std::vector { Step::text }) && text.isWaiting && !text.lit);
 }
 
 - (void)testTheKernelsTextStaysUntilTheFirstPicture

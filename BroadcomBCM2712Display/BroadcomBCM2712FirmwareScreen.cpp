@@ -61,6 +61,7 @@ bool BroadcomBCM2712FirmwareScreen::start(IOService *provider)
     PE_parse_boot_argn("bcm2712-display-dark", &black, sizeof(black));
     _keepsPicture = black == 0;
     if (!_keepsPicture) {
+        _textRoom = static_cast<uint32_t *>(IOMallocData(textBytes()));
         Log("the screen is black when macOS switches it off; bcm2712-display-dark=0 keeps the picture");
     }
     const bool areTwoScreens = _ways.hasFirmwaresMode && given.screens == 2;
@@ -98,6 +99,7 @@ void BroadcomBCM2712FirmwareScreen::free()
     for (OwnPicture &own : _own) {
         own.release();
     }
+    forgetTextRoom();
     _firmware.giveBack();
     OSSafeReleaseNULL(_edid);
     OSSafeReleaseNULL(_pair);
@@ -669,10 +671,51 @@ IOReturn BroadcomBCM2712FirmwareScreen::light(const Display::Timing &timing, Dis
     if (_drawn != 0 && !_isWritten) {                   // but not if it has given one already, whose picture was thrown away: that one it is
         picture.pixels = _own[_drawn - 1].pixels();
     }
+    if (_isTextAside) {
+        _isTextAside = false;
+        Compositor::Screen { _screen.pixels, _screen.width, _screen.height, _screen.rowBytes }.copyFrom(_textRoom);
+        _firmware.textGoesOn();
+    }
     return kIOReturnSuccess;
 }
 
-void BroadcomBCM2712FirmwareScreen::darken() { }
+/// Nothing is switched off here. The framebuffer has made the picture black, but never the kernel's text
+void BroadcomBCM2712FirmwareScreen::darken()
+{
+    if (!_keepsText) {
+        return;
+    }
+    _keepsText = false;
+    _isTextAside = true;
+    _firmware.beforePicture();                          // from here on the kernel writes nothing there
+    Compositor::Screen { _textRoom, _screen.width, _screen.height, _screen.rowBytes }.copyFrom(_screen.pixels);
+    Compositor::Screen { _screen.pixels, _screen.width, _screen.height, _screen.rowBytes }.black();
+}
+
+/// Its mode is the only one, so none is needed
+BroadcomBCM2712DisplayPort::Text BroadcomBCM2712FirmwareScreen::keepsText(const Display::Timing *)
+{
+    if (_keepsPicture || !_firmware.canTextWrite()) {
+        return Text::none;
+    }
+    _keepsText = _textRoom != nullptr;
+    return _keepsText ? Text::kept : Text::stays;
+}
+
+void BroadcomBCM2712FirmwareScreen::endConsole()
+{
+    _firmware.beforePicture();
+    forgetTextRoom();
+}
+
+void BroadcomBCM2712FirmwareScreen::forgetTextRoom()
+{
+    if (_textRoom != nullptr) {
+        IOFreeData(_textRoom, textBytes());
+        _textRoom = nullptr;
+    }
+    _keepsText = _isTextAside = false;
+}
 
 /// At the next picture's begin the unit takes it
 void BroadcomBCM2712FirmwareScreen::wrote()

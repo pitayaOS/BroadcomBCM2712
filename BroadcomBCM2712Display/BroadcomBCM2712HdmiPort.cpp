@@ -893,6 +893,9 @@ Judged BroadcomBCM2712HdmiPort::readEDID(const volatile uint32_t *lines, const v
         Log("port %u: the monitor is the one that the firmware has told of: %u blocks by the firmware, %u by our own reading", _place.number, known / Monitor::kBlock, _readBytes / Monitor::kBlock);
         _ourReading = OSData::withBytes(_read, _readBytes);     // no memory: the next reading does it
     }
+    if (judged == Judged::nobody && _readBytes != 0) {          // a part of it, or not twice the same: somebody is there
+        return Judged::unclear;
+    }
     return judged;
 }
 
@@ -924,6 +927,7 @@ void BroadcomBCM2712HdmiPort::unplug()
     IOLockLock(_lock);
     _isOut = true;
     IOLockUnlock(_lock);
+    __c11_atomic_store(&_isMute, false, __ATOMIC_RELEASE);
     Log("port %u: the monitor has gone", _place.number);
     tell(kPlugChanged);
 }
@@ -933,6 +937,7 @@ void BroadcomBCM2712HdmiPort::plug(bool isAsRead)
     OSData *edid = isAsRead && _readBytes != 0 ? OSData::withBytes(_read, _readBytes) : nullptr, *old = nullptr;
     _pair->clockIsAskedAgain();
     _search.renews();
+    __c11_atomic_store(&_isMute, false, __ATOMIC_RELEASE);
     IOLockLock(_lock);
     if (edid != nullptr) {                                      // no memory: the one from before, as if nobody had answered
         old = _edid;
@@ -1014,6 +1019,9 @@ void BroadcomBCM2712HdmiPort::meetMonitor(const Plug &plug, uint32_t plugged)
         unlockPort();
     }
     first == _knownFirst ? _judge.beginAgain(answers) : _judge.begin(answers);
+    if (first != _knownFirst) {
+        _channels = {};
+    }
     _known = sum;
     _knownFirst = first;
     _met = plugged;
@@ -1059,12 +1067,22 @@ BroadcomBCM2712DisplayPort::Shown BroadcomBCM2712HdmiPort::judge()
         _judge.doubts(now);
     }
     if (!_judge.asks(now)) {
+        if (_judge.offers(now)) {                               // nobody asks the monitor any more by now
+            offerAgain(now);
+        }
         return Shown::right;
     }
     const bool isAnswered = _world.askState(state);
     const auto verdict = _judge.word(isAnswered, state, _world.microseconds());
     const auto after = static_cast<uint32_t>(_judge.litFor(now) / 1000);
     const uint32_t says = isAnswered ? state : kNoAnswer;
+    for (uint32_t i = 0; isAnswered && i < MissingChannels::kCount; i++) {
+        if (const auto what = _channels.word(i, state, now); what == MissingChannels::Says::missing) {
+            Log("port %u: channel %u of the signal is missing at the monitor", _place.number, i);
+        } else if (what == MissingChannels::Says::back) {
+            Log("port %u: channel %u is there again after %llu s", _place.number, i, _channels.lasted(i) / 1'000'000);
+        }
+    }
     if (verdict == ModeJudge::Verdict::lost) {
         Log("port %u: the monitor %s: lit anew, number %u for this mode, state 0x%x, %u ms after the light; the port %s", _place.number,
             _judge.why() == ModeJudge::Why::hasForgotten ? "has forgotten that the signal is scrambled" : "does not have the signal in full", _judge.anew(), state, after, scrambles());
@@ -1089,7 +1107,7 @@ BroadcomBCM2712DisplayPort::Shown BroadcomBCM2712HdmiPort::judge()
     return verdict != ModeJudge::Verdict::refused ? Shown::right : Shown::refused;
 }
 
-/// While the port is dark, because macOS wants it so or for want of a mode, and when a monitor that slept has woken: whether a mode comes back that was refused only for now. Then the monitor's modes are listed anew
+/// While the port is dark, because macOS wants it so or for want of a mode, and when a slower mode is right: whether a mode comes back that was refused only for now. Then the monitor's modes are listed anew
 void BroadcomBCM2712HdmiPort::offerAgain(uint64_t now)
 {
     IOLockLock(_lock);
@@ -1117,8 +1135,16 @@ bool BroadcomBCM2712HdmiPort::isMute()
     }
     lockPort();
     const bool isAnswered = _world.askState(state);
+    __c11_atomic_store(&_isMute, !isAnswered, __ATOMIC_RELEASE);        // with the lock, as the plugs' thread goes by it
     unlockPort();
     return !isAnswered;
+}
+
+/// macOS has it dark, or the machine sleeps: nobody waits for the monitor
+void BroadcomBCM2712HdmiPort::rests()
+{
+    _judge.rests();
+    __c11_atomic_store(&_isMute, false, __ATOMIC_RELEASE);
 }
 
 /// For the log: whether the port itself scrambles, so that a monitor that does not see it is told from a port that does not do it. Only while it sends: else it may have no clock
@@ -1207,6 +1233,7 @@ IOReturn BroadcomBCM2712HdmiPort::lightPages(const Timing &timing, Form form, ui
     _characters = { mode.rate(), false };
     _isUp = end == PortRunner<World>::End::done;
     if (_isUp) {
+        __c11_atomic_store(&_isMute, false, __ATOMIC_RELEASE);
         _flip.runs(_place.number);
         soundAgain();
     }
@@ -1214,6 +1241,7 @@ IOReturn BroadcomBCM2712HdmiPort::lightPages(const Timing &timing, Form form, ui
     _isScrambled = isScrambled(mode.rate());
     _isScrambled ? _search.ends() : _search.begins(_world.microseconds());      // of a plain signal nobody tells the monitor else
     unlockPort();
+    forgetColours();
     _drawn = 0;
     _isWritten = true;
     const bool wasUnanswered = _isUnanswered;
@@ -1228,6 +1256,8 @@ IOReturn BroadcomBCM2712HdmiPort::lightPages(const Timing &timing, Form form, ui
     _asks = 0;
     _said = kNoAnswer;
     _saysLeftAlone = false;
+    _channels.lit();
+    putColours();
     return kIOReturnSuccess;
 }
 
@@ -1261,6 +1291,13 @@ IOReturn BroadcomBCM2712HdmiPort::lightText(const Timing &timing)
     _firmware->textAgain();
     Log("port %u shows the kernel's text again, %u x %u at %u Hz", _place.number, _shown.width, _shown.height, _firmwares.rate);
     return kIOReturnSuccess;
+}
+
+/// Of the firmware's mode, which lightText() sets up anew
+BroadcomBCM2712DisplayPort::Text BroadcomBCM2712HdmiPort::keepsText(const Timing *mode)
+{
+    _keepsText = showsText() && mode != nullptr;
+    return !showsText() ? Text::none : _keepsText ? Text::kept : Text::stays;
 }
 
 /// The pair is locked
@@ -1301,10 +1338,22 @@ void BroadcomBCM2712HdmiPort::darken()
     if (!_isLit || _isLeft) {                                   // left: the port is not ours to switch off. The framebuffer has made the picture black before this
         return;
     }
-    lockPort();
+    const bool isHeld = _pair->isMine();                        // holds()
+    if (!isHeld) {
+        lockPort();
+    }
     const auto end = endSignal();
     _isLit = _isScrambled = false;
-    unlockPort();
+    if (!isHeld) {
+        unlockPort();
+    }
+    if (_keepsText) {                                           // from here on as after lightText(): the kernel writes on in its screen, which nobody sees, and the firmware's list is nothing to go back to
+        _keepsText = false;
+        if (!_isLitAnew) {
+            _flip.release();
+        }
+        _isLitAnew = true;
+    }
     if (_isFirmwares) {                                         // the other monitor may show the same pictures, with our lists or the firmware's, and nobody draws there now
         for (uint32_t i = _isLitAnew && _firmware->canTextWrite() ? 1 : 0; i < _count; i++) {       // the kernel's text comes back with the light
             Compositor::Screen { pixels(i), _screen.width, _screen.height, _screen.rowBytes }.black();
@@ -1351,7 +1400,10 @@ IOReturn BroadcomBCM2712HdmiPort::callPlatformFunction(const OSSymbol *name, boo
         if (!_pair->tryLock()) {
             return kIOReturnBusy;
         }
-        const bool isTold = _isSounding;
+        const bool isTold = _isSounding && !_isLeft;
+        if (a != nullptr) {
+            *static_cast<uint32_t *>(a) = _lightings;
+        }
         unlockPort();
         return isTold ? kIOReturnSuccess : kIOReturnNotReady;
     }
@@ -1417,6 +1469,7 @@ void BroadcomBCM2712HdmiPort::endSound()
 /// With the lock, when the port has been lit: first what it was not told in the dark, then the sound that is wanted
 void BroadcomBCM2712HdmiPort::soundAgain()
 {
+    _lightings++;
     if (_isEndOwed && !_isLeft) {
         endSound();
     }
@@ -1438,7 +1491,78 @@ void BroadcomBCM2712HdmiPort::wrote()
     if (_isLit && !_isLeft) {
         _flip.show(_drawn);
         _isWritten = true;
+        putColours();
     }
+}
+
+#pragma mark - Colours
+
+/// The mode has its own words again, or there is no mode
+void BroadcomBCM2712HdmiPort::forgetColours()
+{
+    _range = Range::unknown;
+    _hasOurColours = false;
+    _areColoursDue = !_colours.changesNothing();
+}
+
+/// Refused is what the port's numbers do not hold in one of the two ranges, whichever the mode has, and everything at a port whose words are not as we know them
+bool BroadcomBCM2712HdmiPort::setColours(const PictureColours &colours)
+{
+    PortColours words;
+    if (!colours.words(false, words) || !colours.words(true, words) || ((_isLeft || _range == Range::other) && !colours.changesNothing())) {
+        return false;
+    }
+    _colours = colours;
+    _areColoursDue = true;
+    putColours();
+    return _range != Range::other || colours.changesNothing();
+}
+
+/// Puts _colours onto the port, if that is still to be done. Nobody waits here: if somebody is at one of the ports, which can take half a second, it is done with the next picture or the next look of the timer.
+/// The first time the port's words are only read: unless they are, each of them, what we would have written for RGB in the full or the limited range, nothing of it is touched. So the firmware's mode can have a filter,
+/// too, and a mode of another form of the colours cannot. Back to the picture's own colours means the words that were read. Without a filter nothing is read or written at all. Only the six words with the numbers are
+/// written; a change is as quick as they are, and may show in one picture from some row on.
+/// A port that is left keeps what it has: it is not ours any more
+void BroadcomBCM2712HdmiPort::putColours()
+{
+    if (!_areColoursDue || !_isLit || _isLeft || _range == Range::other) {
+        return;
+    }
+    const bool isPlain = _colours.changesNothing();
+    if (isPlain && !_hasOurColours) {
+        _areColoursDue = false;
+        return;
+    }
+    if (isLeaving() || !_pair->tryLock()) {
+        return;
+    }
+    if (isHeld()) {
+        _pair->unlock();
+        return;
+    }
+    const uint16_t base = _place.matrix(0x100);
+    if (_range == Range::unknown) {
+        for (uint32_t i = 0; i < ColoursNow::kWords; i++) {
+            _foundColours.words[i] = _world.read(PortStep::kColours, base + ColoursNow::offset(i));
+        }
+        const uint32_t full = _foundColours.other(false), limited = _foundColours.other(true);
+        _range = full == ColoursNow::kWords ? Range::full : limited == ColoursNow::kWords ? Range::limited : Range::other;
+        if (_range == Range::other) {
+            const uint32_t i = full > limited ? full : limited;
+            Log("port %u: its colours are not as we know them, +0x%x is 0x%x: no filter in this mode", _place.number, base + ColoursNow::offset(i), _foundColours.words[i]);
+        } else {
+            Log("port %u: its colours have the %s range, and can be changed", _place.number, _range == Range::full ? "full" : "limited");
+        }
+    }
+    PortColours words;
+    if (_range != Range::other && _colours.words(_range == Range::limited, words)) {
+        for (uint32_t i = 1; i <= 6; i++) {
+            _world.write(PortStep::kColours, base + ColoursNow::offset(i), isPlain ? _foundColours.words[i] : ColoursNow::word(words, i));
+        }
+        _hasOurColours = !isPlain;
+    }
+    _areColoursDue = false;
+    _pair->unlock();
 }
 
 /// Waits until the picture before is not read any more. If the unit stands, the swap goes on all the same, and may tear: nothing here depends on it
@@ -1514,6 +1638,7 @@ BroadcomBCM2712DisplayPort::Shown BroadcomBCM2712HdmiPort::watch()
     }
     _pair->unlock();
     if (change == Change::none) {
+        putColours();
         return shown;
     }
     const char *why = _flip.text(change);

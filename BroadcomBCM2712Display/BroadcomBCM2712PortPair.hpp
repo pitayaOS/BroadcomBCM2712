@@ -30,12 +30,12 @@ public:
     static BroadcomBCM2712PortPair *make();
     void free() override;
 
-    void lock() { IOLockLock(_lock); _holder = current_thread(); }
+    void lock() { IOLockLock(_lock); holds(current_thread()); }
     /// Not taken if somebody has it: for a look that can wait until next time
     bool tryLock();
-    void unlock() { _holder = nullptr; IOLockUnlock(_lock); }
-    /// Whether this thread has it
-    bool isMine() const { return _holder == current_thread(); }
+    void unlock() { holds(nullptr); IOLockUnlock(_lock); }
+    /// Whether this thread has it. Asked without the lock, too: nobody but this thread itself writes its own number there
+    bool isMine() const { return __atomic_load_n(&_holder, __ATOMIC_RELAXED) == current_thread(); }
 
     // With the lock
     /// Hertz of clock 13 without which this port does not run; 0 if it is off
@@ -55,8 +55,10 @@ public:
     static constexpr bool isEnough(uint32_t runsAt, uint32_t hertz) { return runsAt / 100 * 102 >= hertz; }
 
 private:
+    void holds(const void *thread) { __atomic_store_n(&_holder, thread, __ATOMIC_RELAXED); }
+
     IOLock *_lock;
-    const void *volatile _holder;                   ///< The thread that holds it
+    const void *_holder;                            ///< The thread that holds it: see isMine()
     uint32_t _needs[2];
     volatile uint32_t _runsAt;                      ///< Hertz of the clock when it was refused last
     volatile bool _isRefused;                       ///< And modes that need more are ruled out

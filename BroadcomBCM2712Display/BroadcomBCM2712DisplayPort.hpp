@@ -18,6 +18,7 @@
 #include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOService.h>
+#include "PictureColours.hpp"
 #include "Plug.hpp"
 #include "WhichWay.hpp"
 
@@ -31,7 +32,7 @@ public:
     /// What was decided for this port, before its display starts
     const Display::Ways &ways() const { return _ways; }
 
-    enum Event : uint32_t { kPlugChanged = 1, kBlank = 2 };
+    enum Event : uint32_t { kPlugChanged = 1, kBlank = 2, kAwake = 4 };
 
     struct Kind {
         uint32_t number;                        ///< 0 or 1: also in the display's IOMFBUUID
@@ -85,6 +86,19 @@ public:
     virtual void rests() { }
     /// Signal off. After a light() that failed it may be off already
     virtual void darken() = 0;
+    /// The machine falls asleep, and darken() is to come now, on a thread that may not wait for long. False: somebody is at the port, ask again. After a true one lettingGo() has to follow
+    virtual bool holds() { return true; }
+    virtual void lettingGo() { }
+    /// Then, before darken(): whether the kernel's text is to be seen, and goes dark with that and comes back as it was. stays: it could not come back, so darken() is not to be called. `mode`: the one for lightText(), or null
+    enum class Text : uint8_t { none, kept, stays };
+    virtual Text keepsText(const Display::Timing *) { return Text::none; }
+    /// For the display, from any thread: it hears of it on its own
+    void machineWakes() { tell(kAwake); }
+    /// And it falls asleep again: what is left of the last time does not count
+    void forgetWake();
+    /// What becomes of every colour on the way out, the pointer's too, from now on and in each mode, until the next call. It may come a little later, if the port is busy. False: this port cannot, and the colours are
+    /// the picture's own. With the gate closed, as the calls around it
+    virtual bool setColours(const Display::PictureColours &colours) { return colours.changesNothing(); }
     /// The picture is complete: show it at the next blank
     virtual void wrote() = 0;
     /// Asked before something is drawn. A port with two pictures in turn gives the one that is not shown, and true, if wrote() has been called since it gave the last one; that may take some

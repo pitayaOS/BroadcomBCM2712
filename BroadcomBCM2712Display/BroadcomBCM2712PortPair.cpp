@@ -39,6 +39,6 @@ bool BroadcomBCM2712PortPair::tryLock()
     if (!IOLockTryLock(_lock)) {
         return false;
     }
-    _holder = current_thread();
+    holds(current_thread());
     return true;
 }

@@ -28,6 +28,7 @@ struct World {
     uint64_t now = 0;                                           // milliseconds
     uint32_t came = 0, cable = 1, monitor = 1, known = 1, read_ = 0, faults = 0;       // cable: a monitor's number, or 0; monitor: what macOS is told of, or 0; known: whose EDID the port has; read_: read last
     uint32_t unplugs = 0, plugs = 0, others = 0, readings = 0, guesses = 0, mute = 0;  // the last: so many readings without an answer from now on
+    uint32_t busy = 0;                                          // and so many that cannot be made, as somebody else has the watchdog
     bool isLit = true, wantsDark = false, isDeaf = false, liesOut = false, isMuteForEver = false, says = false;
     uint64_t lights = 0;                                        // when the port is to be lit, 0: not
     Hot *hot = nullptr;
@@ -61,6 +62,7 @@ struct World {
     Hot::Reading readEDID()
     {
         readings++, now += 90, tick();
+        if (busy != 0 && busy-- != 0) { return Hot::Reading::unclear; }
         if (cable == 0 || isMuteForEver || (mute != 0 && mute-- != 0)) { return Hot::Reading::nobody; }
         read_ = cable;
         return read_ == known ? Hot::Reading::same : Hot::Reading::other;
@@ -79,6 +81,7 @@ struct Table {
     World world;
     Rounds rounds { world };
     Hot hot { world, true };
+    bool isMute = false;                                        // macOS wants a picture, and the monitor takes no word of the fast mode: the port stays dark
     Table() { world.hot = &hot; rounds.begin(1); }
     struct Empty { uint32_t cable, lines; Seen said; };         // whoever came after the firmware had looked, what stands in the lines, and the port's last word
     explicit Table(Empty with)
@@ -90,7 +93,7 @@ struct Table {
     {
         for (const uint64_t end = world.now + milliseconds; world.now < end;) {
             const uint32_t wait = rounds.round(world.now, hot.isDoubted());
-            hot.step(world.now, rounds.look(0), rounds.isDeaf(), false);
+            hot.step(world.now, rounds.look(0), rounds.isDeaf(), false, true, isMute && !world.isLit);
             world.wait(hot.isBusy() && wait > Rounds::kBusy ? Rounds::kBusy : wait);
         }
     }
@@ -120,6 +123,64 @@ struct Table {
         XCTAssertTrue(t.isTrue() && t.world.plugs == i + 1 && t.world.others == 0);
         t.go(20'000);
         XCTAssertTrue(t.isTrue() && t.world.plugs == i + 1 && t.world.readings == readings + 2);     // once more when it is confirmed
+    }
+}
+
+/// After a dark the port waits for a monitor that says nothing of the fast mode, and is off
+- (void)testAMuteMonitorIsAskedWhoItIs
+{
+    const auto darkAndMute = [](Table &t) { t.go(10'000), t.world.dark(true), t.go(3'000); };
+    const auto wakes = [](Table &t) { t.world.wantsDark = false, t.isMute = true; };      // and is not lit
+    {
+        Table t; darkAndMute(t); t.world.pull(); t.go(2'000); XCTAssertEqual(t.world.unplugs, 0u, @"in the dark nothing is decided"); wakes(t);     // pulled
+        t.go(4'000); XCTAssertEqual(t.world.unplugs, 0u); t.go(3'000);
+        XCTAssertTrue(t.world.unplugs == 1 && t.world.monitor == 0 && !t.hot.isIn() && t.world.faults == 0); const uint32_t readings = t.world.readings;
+        t.go(600'000); XCTAssertEqual(t.world.readings, readings, @"nobody is there, and is asked"); t.isMute = false, t.world.plugIn(2), t.go(2'500); XCTAssertTrue(t.isTrue() && t.world.plugs == 1);
+    }
+    {
+        Table t; darkAndMute(t); t.world.pull(); t.go(1'000); t.world.plugIn(2); t.go(1'000); wakes(t); t.go(1'500);       // changed
+        XCTAssertTrue(t.world.plugs == 1 && t.world.monitor == 2 && t.world.unplugs == 0 && t.world.faults == 0);
+    }
+    {
+        Table t; darkAndMute(t); wakes(t); t.go(300'000); t.world.pull(); t.go(1'500); t.world.plugIn(2); t.go(2'000);      // changed while it is waited for, after minutes: its line has it asked anew
+        XCTAssertTrue(t.world.plugs == 1 && t.world.monitor == 2 && t.world.faults == 0);
+    }
+    for (const bool answers : { true, false }) {                // in standby: its EDID answers, or nothing does, and there was no line
+        Table t; darkAndMute(t); t.world.isMuteForEver = !answers; const uint32_t before = t.world.readings; wakes(t); t.go(5'500); const uint32_t first = t.world.readings - before; t.go(600'000); const uint32_t all = t.world.readings - before;
+        XCTAssertTrue(t.world.plugs == 0 && t.world.unplugs == 0 && t.hot.isIn() && t.world.faults == 0);
+        XCTAssertTrue(first >= 5 && first <= 6 && all <= first + 5 + 600 / 64, @"%u, %u", first, all);
+        t.world.isMuteForEver = false, t.isMute = false, t.world.lights = t.world.now, t.go(20'000); XCTAssertTrue(t.isTrue() && t.world.plugs == 0);       // it has woken
+    }
+    {
+        Table t; darkAndMute(t); t.world.pull(); t.go(600); t.world.plugIn(1); t.world.isMuteForEver = true; wakes(t); t.go(120'000);      // its line has dropped for a moment, by itself
+        XCTAssertTrue(t.world.plugs == 0 && t.world.unplugs == 0 && t.hot.isIn());
+    }
+    {
+        Table t; darkAndMute(t); t.world.pull(); t.go(1'000); t.world.dark(false); t.world.cable = 1; t.go(1'000); t.world.came = 0; t.go(20'000); XCTAssertTrue(t.isTrue());      // "pulled out" is from before, and it was there since
+        t.world.dark(true), t.go(3'000), t.world.isMuteForEver = true, wakes(t), t.go(120'000);
+        XCTAssertTrue(t.world.unplugs == 0 && t.hot.isIn(), @"an old line counts");
+    }
+}
+
+/// A few readings far apart are no proof, and one that could not be made is none at all
+- (void)testAMuteMonitorIsNotGoneTooSoon
+{
+    {
+        Table t; t.go(10'000), t.world.dark(true), t.go(3'000); t.world.pull(); t.go(600); t.world.cable = 1; t.go(400); t.world.wantsDark = false, t.isMute = true;      // in standby: its line stays down, and its EDID answers
+        t.go(40'000); XCTAssertEqual(t.world.unplugs, 0u); const uint32_t before = t.world.readings;
+        t.world.isMuteForEver = true; while (t.world.readings < before + 5) { t.go(1'000); XCTAssertEqual(t.world.unplugs, 0u, @"gone after %u readings", t.world.readings - before); }
+        t.world.isMuteForEver = false; while (t.world.readings < before + 6) { t.go(1'000); }
+        t.go(300'000); XCTAssertTrue(t.world.unplugs == 0 && t.hot.isIn() && t.world.faults == 0, @"it says who it is, and the silence of before counts");
+        t.world.isMuteForEver = true, t.go(600'000); XCTAssertTrue(t.world.unplugs == 1 && t.world.monitor == 0);      // now it is
+    }
+    for (uint32_t busy = 1; busy < 12; busy++) {
+        Table t; t.go(10'000), t.world.dark(true), t.go(3'000); t.world.pull(); t.go(1'000); t.world.wantsDark = false, t.isMute = true; t.world.busy = busy; const uint32_t before = t.world.readings;
+        while (t.world.unplugs == 0 && t.world.now < 1'000'000) { t.go(250); }
+        XCTAssertTrue(t.world.unplugs == 1 && t.world.readings == before + busy + 6, @"%u that could not be made, and %u readings", busy, t.world.readings - before);
+    }
+    {
+        Table t; t.go(20'000); t.world.pull(); t.go(2'500); t.world.plugIn(2); t.world.busy = 4; t.go(6'000);      // where nobody is known yet such a reading is none either, as before
+        XCTAssertTrue(t.isTrue() && t.world.plugs == 1 && t.world.guesses == 0);
     }
 }
 

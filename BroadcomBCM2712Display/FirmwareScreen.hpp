@@ -76,6 +76,10 @@ public:
     // ordinary thread, too.
     void textAgain();
 
+    // After beforePicture(), if the screen has again what it had then: the text goes on where it
+    // stopped. What the kernel has written meanwhile is in its log and not on the screen.
+    void textGoesOn();
+
 private:
     IOMemoryDescriptor *memory_ = nullptr;
     IOMemoryMap *map_ = nullptr;

@@ -86,10 +86,14 @@ public:
     void tookNothing(const Display::Timing &timing) override;
     bool hasShown(const Display::Timing &timing) const override { return !_isTrial && !_isLeft && _judge.hasShown(timing); }
     bool isMute() override;
-    void rests() override { _judge.rests(); }
+    void rests() override;
     void darken() override;
+    bool holds() override { return _pair->tryLock(); }
+    void lettingGo() override { _pair->unlock(); }
+    Text keepsText(const Display::Timing *mode) override;
     bool isWatched() const override { return !_isLeft || _hasLists; }
     Shown watch() override;
+    bool setColours(const Display::PictureColours &colours) override;
     void wrote() override;
     bool turn(Picture &picture) override;
     bool mayTurn() override;
@@ -123,6 +127,8 @@ public:
     void staysInItsMode() { _isFixed = true; }
     BroadcomBCM2712PortPair &pair() const { return *_pair; }
     /// While it is held nobody switches a port on or off or uses the monitors' wires: BroadcomBCM2712PortPair.hpp. Taken after the gate and before _lock
+    void putColours();
+    void forgetColours();
     void lockPort() { _pair->lock(); }
     void unlockPort() { _pair->unlock(); }
     /// Says so, once, if this thread does not hold it. A port that is read while it is switched can hang the bus, but only now and then: a test finds this line each time
@@ -143,6 +149,8 @@ public:
     /// It was gone for a moment, too short for macOS to hear of it
     void doubt();
     bool saysMore();
+    /// The framebuffer waits with a mode, dark, for a monitor that says nothing: perhaps it is not there any more, or is another one
+    bool isMuteNow() const { return __c11_atomic_load(&_isMute, __ATOMIC_ACQUIRE); }
     /// Milliseconds for which its monitor is to be taken for pulled out, once each time that somebody asks for it; else 0
     uint32_t takePull() { return __c11_atomic_exchange(&_pull, 0, __ATOMIC_RELAXED); }
 
@@ -253,10 +261,16 @@ private:
     bool _isTextOurs;                               ///< And picture number 0 of the firmware's mode is the kernel's screen all the same, by our list
     bool _isFirmwares;                              ///< The firmware's mode runs yet: its picture is number 0, ours number 1
     bool _isLitAnew;                                ///< And it was lit by lightText(), with lists of ours alone: the firmware's is nothing to go back to
+    bool _keepsText;                                ///< keepsText() has said so, and darken() comes next
     bool _isLit, _isScrambled;
     uint32_t _drawn;                                ///< Below _count: the picture that is drawn in
     bool _isWritten;                                ///< Since turn() gave it
     // Somebody else was at our lists or the port (watch())
+    Display::PictureColours _colours;               ///< What the colours are to become. This and the next four: see putColours()
+    Display::ColoursNow _foundColours;              ///< The port's words before we changed any
+    enum class Range : uint8_t { unknown, full, limited, other } _range;    ///< What they are. Not known again after each change of mode
+    bool _areColoursDue;                            ///< The port has not been told of _colours yet
+    bool _hasOurColours;                            ///< Its words are ours
     bool _isBack;                                   ///< The firmware's picture is shown again and has been painted; turn() has not said so yet
     bool _hasLists;                                 ///< Ours are not shown any more, but have no end yet
     bool _wasOther;                                 ///< Once already, and we have set the firmware's mode after it
@@ -266,6 +280,7 @@ private:
     _Atomic(bool) _isLeaving;                       ///< It has come: no mode is lit any more
     Display::LeftWord::Search _search;              ///< While the signal is a plain one. With the pair's lock
     Display::ModeJudge _judge;                      ///< Not for modes on trial
+    Display::MissingChannels _channels;             ///< For the log
     uint64_t _known, _knownFirst;                   ///< Sums of the EDID of the monitor that _judge knows, and of its first block; 0 at first
     uint32_t _plugged, _met;                        ///< How often a monitor was plugged in: with _lock; and as it was when _judge met the present one
     static constexpr uint32_t kNoAnswer = ~0u;
@@ -273,6 +288,7 @@ private:
     bool _isUnanswered;                             ///< The last lighting failed as the firmware did not answer for the clock, and the log has it
     bool _saysLeftAlone;                            ///< The log has it that nothing is done about a monitor without a signal
     bool _isDoubted;                                ///< With _lock: it was gone for a moment
+    _Atomic(bool) _isMute;                          ///< isMuteNow()
     bool _mayPull;                                  ///< bcm2712-display-pull=1
     _Atomic(uint32_t) _pull;                        ///< takePull()
     uint32_t _asks;                                 ///< watch() during a trial: how often since the port was lit
@@ -282,6 +298,7 @@ private:
     bool _hasSound;                                 ///< The sound's driver has been offered this port, for good
     bool _hasEars;                                  ///< The monitor that is there, or was last, takes sound
     uint32_t _soundRate;                            ///< What is wanted; 0: nothing
+    uint32_t _lightings;                            ///< How often it was lit: a sound that nobody hears begins anew then, from its first word (kReady)
     bool _isSounding;                               ///< The port has been told to begin
     bool _isEndOwed;                                ///< The sound has ended, and the port has not been told, as it was dark or off. The next lighting tells it, if no sound has begun anew before
     bool _isUp;                                     ///< A mode was lit, to the last step, and is not dark since: only then a step of the sound's may touch the port. _isLit is true also when a mode has failed on the way

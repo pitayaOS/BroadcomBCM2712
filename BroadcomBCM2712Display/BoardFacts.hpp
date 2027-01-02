@@ -20,6 +20,8 @@ namespace Display {
 Board boardFacts(IOService *provider);
 /// Whether macOS runs as Recovery, by the loader's word
 bool isRecovery();
+/// Whether this is the first start behind an installation or an update, by the boot arguments
+bool isAfterInstalling();
 /// Waits for the driver of the graphics chip, as GraphicsWait says
 Graphics graphicsSays(IOService *provider);
 

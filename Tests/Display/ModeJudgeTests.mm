@@ -100,7 +100,7 @@ struct Desk {
     {
         for (const uint64_t end = now + time; now < end; now += 250'000) {
             black = isGood() ? now : black, longest = std::max(longest, now - black);
-            if (!judge.asks(now)) { continue; }
+            if (!judge.asks(now)) { if (judge.offers(now) && judge.pardons(now)) { lists(); } continue; }
             const int64_t state = says(modes[mode], now - light);
             const Verdict v = judge.word(state >= 0, state >= 0 ? static_cast<uint32_t>(state) : 0, now);
             if (v == Verdict::lost) { judge.ends(now), now += 150'000, lit(); }
@@ -358,12 +358,13 @@ struct Desk {
         desk.starts();
         XCTAssertTrue(desk.isGood() && desk.mode == 0 && desk.hears == 0);
         desk.sleeps(45'000'000), desk.says = Desk::bad(says), desk.longest = 0, desk.wakes();
+        uint64_t first = 0;                                     // how long it was black before the first refusal; `longest` has the one try after it, too
         const uint64_t every[] = { 0, 1'750'000, 2'500'000, 5'000'000, 14'000'000 };         // the first: never. Then once, or again and again
-        for (uint32_t i = 0; i < 120'000'000 / (every[drops] ? every[drops] : 120'000'000); i++) { desk.passes(every[drops] ? every[drops] : 120'000'000); if ((drops != 1 || i == 0) && drops != 0 && desk.mode == 0) { desk.drops(); } }
+        for (uint32_t i = 0; i < 200'000'000 / (every[drops] ? every[drops] : 250'000); i++) { desk.passes(every[drops] ? every[drops] : 250'000); first = desk.hears == 0 ? desk.longest : first; if ((drops != 1 || i == 0) && drops != 0 && desk.mode == 0) { desk.drops(); } }
         const uint64_t most = drops == 0 && (says & 1) == 0 ? 49'000'000 : drops == 0 || drops == 1 ? 30'000'000 : 62'000'000;
-        XCTAssertTrue(desk.isGood() && desk.mode == 1 && desk.hears == 1 && desk.longest <= most, @"%llx, %u: mode %u, %u, %llu", says, drops, desk.mode, desk.hears, desk.longest);
-        desk.passes(600'000'000);                               // nobody tries again while the user works
-        XCTAssertTrue(desk.hears == 1 && desk.isGood());
+        XCTAssertTrue(desk.isGood() && desk.mode == 1 && desk.hears == 3 && first <= most && desk.longest <= 62'000'000, @"%llx, %u: mode %u, %u, %llu %llu", says, drops, desk.mode, desk.hears, first, desk.longest);
+        desk.passes(600'000'000);                               // once it was tried again, and not a second time while the user works
+        XCTAssertTrue(desk.hears == 3 && desk.isGood());
         desk.says = Desk::good, desk.sleeps(20'000'000), desk.wakes(), desk.passes(5'000'000);
         XCTAssertTrue(desk.isGood() && desk.mode == 0, @"%llx: the next waking brings it back", says);
     }
@@ -410,9 +411,9 @@ struct Desk {
             XCTAssertTrue(desk.isGood() && desk.hears - hears <= 3 && desk.path.size() <= 4);
         }
     }
-    Desk quick;                                                 // a monitor that is awake, and has the slower mode at once: no other try while somebody works
-    quick.starts(), quick.sleeps(10'000'000), quick.says = Desk::bad(0x60f), quick.wakes(), quick.passes(60'000'000), quick.says = Desk::good, quick.drops(), quick.passes(3'600'000'000);
-    XCTAssertTrue(quick.mode == 1 && quick.hears == 1);
+    Desk quick;                                                 // a monitor that is awake, and has the slower mode at once: one other try after ten seconds, and the next one only in the dark
+    quick.starts(), quick.sleeps(10'000'000), quick.says = Desk::bad(0x60f), quick.wakes(), quick.passes(100'000'000), quick.says = Desk::good, quick.drops(), quick.passes(3'600'000'000);
+    XCTAssertTrue(quick.mode == 1 && quick.hears == 3);
     Desk mute;                                                  // it answers now and then, always without a signal: an end, too
     mute.starts(), mute.sleeps(10'000'000), mute.longest = 0, mute.wakes();
     mute.says = [&](const Timing &timing, uint64_t after) -> int64_t { return timing.clock <= 340'000'000 ? Desk::good(timing, after) : mute.now / 20'000'000 % 2 ? 0x600 : kNothing; };
@@ -438,6 +439,108 @@ struct Desk {
     seldom.says = [](const Timing &timing, uint64_t after) -> int64_t { return timing.clock <= 340'000'000 ? (after < 14'000'000 ? 0 : 0xf) : 0x600; };
     seldom.passes(36'000'000'000);
     XCTAssertTrue(seldom.hears <= 12 && seldom.isGood(), @"%u", seldom.hears);
+}
+
+/// A bad contact: the cable was out for a moment in a sleep, and then channel 1 is missing in each mode, until it comes right in the firmware's
+- (void)testAChannelThatIsMissingForAWhile
+{
+    for (const bool comesRight : { true, false }) for (const int64_t slow : { 0xb, 0x0 }) {      // the second: the slower ones are refused as if they never had a clock
+        Desk desk;
+        desk.starts(), desk.sleeps(5'000'000), desk.path.clear(), desk.longest = 0;
+        uint64_t right = ~0ull;                                 // when the contact is right again: 8.3 s after the light of the firmware's mode
+        const uint32_t lights = desk.lights;
+        desk.says = [&](const Timing &timing, uint64_t after) -> int64_t {
+            if (timing.isSameAs(kOwn) && right == ~0ull) { right = desk.now + 8'300'000; }
+            const bool is = desk.now >= right && (comesRight || timing.clock <= 340'000'000);
+            return is ? Desk::good(timing, after) : timing.clock <= 340'000'000 ? slow : desk.lights == lights + 1 ? 0xb : 0x70b;
+        };
+        desk.wakes();
+        uint64_t lit = desk.now;
+        desk.passes(1'000'000);
+        XCTAssertTrue(desk.lights == lights + 2, @"the word is forgotten: lit anew at once");
+        desk.passes(18'000'000);
+        XCTAssertTrue(desk.hears == 0 && desk.lights == lights + 5, @"numbers 2, 3 and 4: %u", desk.lights - lights);
+        while (right == ~0ull && desk.now - lit < 120'000'000) { desk.passes(250'000); }
+        XCTAssertTrue(desk.path == (slow != 0 ? std::vector<uint32_t> { 0, 1, 2, 3 } : std::vector<uint32_t> { 0, 1, 3 }) && !desk.judge.allows(k4K, kFirmwares));
+        const uint32_t hears = desk.hears;
+        lit = desk.light;
+        while (desk.mode == 3 && desk.now - lit < 120'000'000) { desk.passes(250'000); }
+        XCTAssertTrue(desk.mode == 0 && desk.now - lit > 8'300'000 && desk.now - lit < 12'000'000 && desk.hears == hears + 1, @"offered again as soon as the slower one is right: %llu", desk.now - lit);
+        XCTAssertTrue(!desk.judge.allows(k4K30, kFirmwares) && !desk.judge.allows(mode(2560, 241'500'000), kFirmwares), @"the monitor has never shown them");
+        desk.passes(3'600'000'000);
+        XCTAssertTrue(desk.isGood() && desk.mode == (comesRight ? 0 : 3) && desk.hears == hears + (comesRight ? 1 : 2), @"%d: one try, never two: mode %u, %u", comesRight, desk.mode, desk.hears - hears);
+        comesRight ? void() : (desk.says = Desk::good, desk.sleeps(20'000'000), desk.wakes(), desk.passes(5'000'000));
+        XCTAssertTrue(desk.isGood() && desk.mode == 0, @"in the dark as ever");
+    }
+}
+
+- (void)testAModeThatWasShownIsTriedOnceMoreWhileThePortIsLit
+{
+    for (const bool isLate : { false, true }) for (const Timing &slower : { k4K30, mode(4096, 500'000'000) }) for (const bool hasShown : { true, false }) for (const int64_t says : { 0x600, 0x60f }) {
+        Port port;
+        if (hasShown) { XCTAssertTrue(port.shown(k4K)); }
+        const bool isScrambled = Port::isScrambled(slower);
+        const auto takes = [&](uint32_t, uint64_t) -> int64_t { return port.now - port.wanted < (isLate ? 6'000'000 : 1'500'000) ? (isScrambled ? 0x600 : 0) : isScrambled ? kAll : 0xf; };
+        const auto isRight = [&] { port.wants(slower); while (port.last != Verdict::good && port.now - port.wanted < 30'000'000) { port.go(250'000, takes); } return port.last == Verdict::good; };
+        port.wants(k4K);
+        XCTAssertTrue(port.says(100'000'000, says) == Verdict::refused && isRight());
+        const bool isAtOnce = isLate && !isScrambled;
+        if (!hasShown) {                                        // a weak cable: no black screen more
+            for (uint32_t i = 0; i < 3'600; i++, port.now += 1'000'000) { XCTAssertFalse(port.judge.offers(port.now) || port.judge.pardons(port.now)); }
+            XCTAssertFalse(port.allows(k4K));
+            continue;
+        }
+        XCTAssertEqual(port.judge.offers(port.now), isAtOnce);
+        if (!isAtOnce) {
+            port.now += 9'000'000, port.judge.doubts(port.now); // its line drops: the ten seconds begin anew
+            XCTAssertFalse(port.judge.offers(port.now + 20'000'000));
+            port.last = Verdict::waits, port.says(2'000'000, isScrambled ? kAll : 0xf);
+            XCTAssertTrue(port.last == Verdict::good && !port.judge.offers(port.now + 7'000'000) && !port.judge.pardons(port.now + 7'000'000) && !port.allows(k4K));
+            port.now += ModeJudge::kSteady;
+        }
+        XCTAssertTrue(port.judge.offers(port.now) && !port.judge.asks(port.now) && port.judge.pardons(port.now) && port.allows(k4K) && !port.judge.offers(port.now) && !port.judge.pardons(port.now));
+        port.wants(k4K);                                        // refused again: not a second time
+        XCTAssertTrue(port.says(100'000'000, says) == Verdict::refused && isRight());
+        for (uint32_t i = 0; i < 3'600; i++, port.now += 1'000'000) { XCTAssertFalse(port.judge.offers(port.now) || port.judge.pardons(port.now)); }
+        port.dark(ModeJudge::kDark);
+        XCTAssertTrue(port.judge.pardons(port.now) && port.allows(k4K));
+    }
+    Port all;                                                   // a slower one without a clock takes all with it that is faster than the firmware's. What was shown is not held by it, all else is
+    const Timing shown = mode(2560, 241'500'000), never = mode(1920, 200'000'000);
+    XCTAssertTrue(all.shown(shown) && all.shown(k4K));
+    all.wants(k4K), all.says(100'000'000, 0x600), all.wants(k4K30), all.says(60'000'000, int64_t(0));
+    XCTAssertTrue(!all.allows(shown) && !all.allows(never));
+    all.wants(kOwn, true);
+    XCTAssertTrue(all.says(5'000'000, 0xf) == Verdict::good && !all.allows(shown));
+    all.now += ModeJudge::kSteady;
+    XCTAssertTrue(all.judge.pardons(all.now) && all.allows(k4K) && all.allows(shown) && !all.allows(k4K30) && !all.allows(never));
+}
+
+- (void)testWhatTheLogSaysOfAMissingChannel
+{
+    using Says = MissingChannels::Says;
+    struct Line { uint32_t channel; Says says; uint64_t seconds; bool operator==(const Line &) const = default; };
+    // -1: the port is lit anew. An answer each second
+    const auto lines = [](std::initializer_list<int> answers) {
+        MissingChannels channels;
+        std::vector<Line> lines;
+        uint64_t now = 1'000'000;
+        for (const int state : answers) {
+            if (state < 0) { channels.lit(); continue; }
+            for (uint32_t i = 0; i < MissingChannels::kCount; i++) {
+                if (const Says says = channels.word(i, static_cast<uint32_t>(state), now); says != Says::nothing) { lines.push_back({ i, says, says == Says::back ? channels.lasted(i) / 1'000'000 : 0 }); }
+            }
+            now += 1'000'000;
+        }
+        return lines;
+    };
+    const std::vector<Line> once { { 1, Says::missing, 0 }, { 1, Says::back, 9 } };
+    XCTAssertTrue(lines({ 0xf, 0xf, -1, 0xb, -1, 0x70b, 0x70b, 0x70b, -1, 0x70b, 0x70b, -1, 0xb, 0xb, 0xb, 0xf, 0xf, 0xf }) == once, @"four lightings and a slower mode: one line, and one when it is back");
+    XCTAssertTrue(lines({ -1, 0xd, 0xf, 0xf, -1, 0xd, -1, 0xd, 0xf, 0xf, 0xd, 0xf, 0xd, 0xf }).empty(), @"one answer is none");
+    XCTAssertTrue(lines({ 0x0, 0x0, 0x1, 0x1, 0xa, 0xa, 0x600, 0x600, 0x701, 0x701 }).empty(), @"no clock, or no channel at all: that is no channel that is missing");
+    XCTAssertTrue(lines({ 0xb, 0xb, 0xf, 0xb, 0x0, 0x1, 0xb, 0xf, 0x0, 0xf }) == (std::vector<Line> { { 1, Says::missing, 0 } }), @"once there is not yet back");
+    XCTAssertTrue(lines({ 0x3, 0x3, 0x7, 0x7, 0xf, 0xf }) == (std::vector<Line> { { 1, Says::missing, 0 }, { 2, Says::missing, 0 }, { 1, Says::back, 2 }, { 2, Says::back, 4 } }));
+    XCTAssertTrue(lines({ 0xd, 0xd, 0xf, 0xf, 0xd, 0xd }) == (std::vector<Line> { { 0, Says::missing, 0 }, { 0, Says::back, 2 }, { 0, Says::missing, 0 } }), @"and each time anew");
 }
 
 /// One mode is refused, then a slower one, and both are pardoned when both are due
@@ -596,8 +699,11 @@ struct Desk {
         port.wants(k4K);
         XCTAssertTrue(port.says(60'000'000, 0x600) == Verdict::refused && !port.allows(k4K));
         const uint64_t refused = port.now;
-        port.wants(k4K30), port.says(ModeJudge::kPardon + 1'000'000, 0xf);
-        XCTAssertFalse(port.judge.pardons(port.now) || port.judge.pardons(port.now + 100 * pause), @"while a picture is there nobody changes the list");
+        port.wants(k4K30), port.says(ModeJudge::kSteady / 2, 0xf);
+        XCTAssertFalse(port.judge.offers(port.now) || port.judge.pardons(port.now));
+        port.now += ModeJudge::kPardon + 1'000'000 - ModeJudge::kSteady / 2;
+        XCTAssertEqual(port.judge.offers(port.now), n == 0);    // the one try while the port is lit is in testAModeThatWasShownIsTriedOnceMoreWhileThePortIsLit
+        if (n != 0) XCTAssertFalse(port.judge.pardons(port.now) || port.judge.pardons(port.now + 100 * pause), @"while a picture is there nobody changes the list");
         port.judge.ends(port.now);
         XCTAssertFalse(port.judge.pardons(port.now + ModeJudge::kDark - 1));
         if (n != 0) { XCTAssertFalse(port.judge.pardons(refused + pause - 1'000'000)); }

@@ -22,8 +22,11 @@ On a Pi with a D0 chip, with the driver's own ports and one monitor. It is at HD
 | Another mode while macOS runs | Works with 1920 x 1080 at 60 Hz and 3840 x 2160 at 30 and 60 Hz, also 3840 x 2160 at 60 Hz with everything drawn at twice the size |
 | Pictures without a copy | Works, with a node `vram` in the device tree and a loader that keeps that memory out of the kernel's, as planckBoot does: see "The nodes" |
 | The screen switched off and on again | Works, see "Known limits" |
+| The screen while the whole system sleeps | Works, with a kernel that sleeps: off, and back after the wake. Experimental where macOS has not switched it off itself before, as after a start with text: see "How it works" |
 | The kernel's text back on the screen once the window server has gone | Works, for root: see "How it decides" |
 | A monitor pulled out and plugged in, or changed for another one | Works |
+| Colour filters: greyscale, colour tint and the others of System Settings, Accessibility, Display | Works, at 3840 x 2160 at 60 Hz and at 1920 x 1080. The HDMI part of the chip applies them. Experimental with two monitors. Where they have no effect: see "Not in it" |
+| Night Shift, and programs that change the colours of the whole screen, such as f.lux | Works, also after the screen was off, in another mode and after a sleep of the system. F.lux itself is not tried. Experimental with two monitors. It comes near and is not exact: whites, greys and skin are as on other Macs or close to it, but strong colours differ, pure red and green most. Of a program's own colours only plain factors for red, green and blue are taken, no curves |
 | Sound over HDMI | Stereo, by a kext of its own, to which this driver lends the port: see [BroadcomBCM2712Sound](BroadcomBCM2712Sound.md) |
 
 On a Pi with a C1 chip:
@@ -31,6 +34,7 @@ On a Pi with a C1 chip:
 | What | State |
 |---|---|
 | The firmware's picture, 1920 x 1080 at 60 Hz | The only way for this chip. Treat it as experimental, and keep a way to start without this kext |
+| The screen while the whole system sleeps | **The monitor stays on, and is black.** The signal never ends on this chip, so the monitor does not go into standby by itself: switch it off at its button if that matters |
 | The driver's own ports | **Not supported.** The part of the chip that puts the picture together has its registers at other places there. The driver leaves the ports alone, also if a boot argument asks for them |
 
 **Experimental,** so do not rely on it:
@@ -41,7 +45,7 @@ On a Pi with a C1 chip:
 - a monitor that does not show a mode that it promises, or says nothing of itself;
 - a start with no monitor at HDMI 0 and one at HDMI 1.
 
-Not every monitor can be expected to work with the driver's own modes. Sleep of the whole system is not supported.
+Not every monitor can be expected to work with the driver's own modes. Whether the whole system can sleep is the kernel's business; this driver only does its part of it.
 
 ### How fast it is
 
@@ -62,7 +66,9 @@ On a C1 chip, with copies, at 1920 x 1080, a copy of what has changed takes abou
 - **More than two channels of sound.**
 - 10 bits a colour, and HDR. All colours go out as RGB with 8 bits.
 - HDCP, so do not expect protected films to play. CEC, a television's remote control.
-- Colour profiles and colour filters. The driver refuses them, so a filter from the accessibility settings has no effect.
+- Colour profiles. The driver refuses them.
+- "Invert colours" and the slider "Display contrast" of System Settings, Accessibility, Display. They have no effect.
+- Colour filters, Night Shift and the colours of programs such as f.lux where the firmware's picture stays: on a C0 or C1 chip, in macOS Recovery, and in the first start behind an installation or an update. Nor at a port of the driver's own in a mode that goes out as YCbCr, which only one that the firmware has set up can be: if the display is dark while they are switched on, macOS shows them as on all the same, and only the log says that they have no effect.
 - Scaling in the display: macOS draws each picture in the size of the mode.
 
 ## What you need
@@ -170,7 +176,7 @@ Nothing of the chip is read before the tree has said `d0`. With the driver's own
 | `bcm2712-display-pointer=0` | The pointer is drawn into the picture and is no layer of its own. Then every picture is copied, too |
 | `bcm2712-display-queue=0` | Whoever sends a picture waits until it is shown. Then every picture is copied, too |
 | `bcm2712-display-fill=0` | With the firmware's picture and without a GPU: old content is not mended |
-| `bcm2712-display-dark=0` | With the firmware's picture: when macOS switches the display off the last picture stays. Without it the screen goes black; the signal stays on in both cases |
+| `bcm2712-display-dark=0` | With the firmware's picture: when macOS switches the display off, or the system sleeps, the last picture stays. Without it the screen goes black; the signal stays on in both cases |
 | `bcm2712-hdmi-sound=0` | No sound. Without it the ports of the driver's own carry sound, if [BroadcomBCM2712Sound](BroadcomBCM2712Sound.md) is there |
 
 [Using](Using.md#boot-arguments) says how planckBoot is given boot arguments.
@@ -201,9 +207,10 @@ Leave these out every day.
 | A monitor goes | macOS hears of it after one second, and its windows go to the other monitor if there is one. macOS hears nothing of a shorter gap |
 | A monitor comes | The driver reads its EDID over the cable, waits until macOS has switched off the display of the last one, and then hands the new one over with its modes |
 | macOS chooses another mode | The driver asks the monitor whether it has the signal. Up to 4K at 30 Hz: if not within eight seconds the mode goes off the list, and another one comes. At 4K and 50 or 60 Hz the driver first lights the port again, twice for a mode that is new to the monitor and four times for one that it has shown, and gives the mode up after 13 to 60 seconds. The firmware's mode is never taken away |
+| macOS wakes the display at 4K and 50 or 60 Hz, and the monitor says nothing | It may be asleep, so the port stays dark and tries again. If it was pulled out meanwhile, or changed for another one, the driver finds that out over the cable: it asks for the EDID once a second for five seconds, and then ever more rarely, up to once a minute. Another monitor gets its picture after about eight seconds; one that was pulled out is gone for macOS after about eleven |
 | A monitor forgets that a fast signal is scrambled, as it may when it wakes | The driver lights the port again at once, which tells the monitor again |
 | A monitor still expects the scrambled signal of 4K at 60 Hz when the Pi starts, and shows nothing of the firmware's plain one | The driver tells the monitor at a restart and a shutdown that it ends, and asks at each start, in macOS Recovery too. If that is not enough, a port of its own begins the signal anew. After a crash or a pulled plug the screen stays black until the driver starts, unless the loader tells the monitor before |
-| A mode is lost | One that this monitor has shown comes back by itself, when the monitor wakes or the next time that the display is dark. Any other: unplug the monitor and plug it in again |
+| A mode is lost | One that this monitor has shown comes back by itself. It is tried again once, at the latest ten seconds after a slower mode is right, and if it fails then the screen is black for half a minute, a minute at most. After that it is tried only when the display is dark, or when the monitor has slept, and ever more rarely. A mode that is lost because its picture comes and goes has no such first try. Any other: unplug the monitor and plug it in again |
 
 **A watchdog has to stand guard.** A read of a port whose clock stands may never come back, and then the whole Pi hangs. So the driver arms the hardware's watchdog right before such reads and takes it back right after them, some four times a second: if a read hangs, the Pi restarts by itself after 15 seconds. It asks whatever watchdog macOS has ([GuardCalls.h](../BroadcomBCM2712Watchdog/GuardCalls.h) is the contract). BroadcomBCM2712Watchdog has the guard, also with `wdt=-1`.
 
@@ -219,9 +226,20 @@ Leave these out every day.
 
 **With copies** the driver holds what is on the screen a second time, compares each new picture with it and writes only what differs.
 
-**What macOS is told of the monitor** is what the monitor says of itself; only macOS Recovery is not told its size with a firmware's picture of at most 1920 x 1080 that the loader has drawn at the normal size, because it would draw its first page at twice the size.
+**What macOS is told of the monitor** is what the monitor says of itself. Only macOS Recovery and the first start behind an installation or an update are not told its size, with a firmware's picture of at most 1920 x 1080 that the loader has drawn at the normal size: macOS would begin there at twice the size, with Recovery's first page enlarged and a progress bar that jumps.
 
 **In the dark** a port of the driver's own is switched off. With the firmware's picture the signal stays, and the pixels go black, for the sake of OLED monitors.
+
+**When the whole system sleeps** the screen is dark in the same way. macOS tells the window server to switch the display off only after it has let the system sleep, and does not wait, so that can come too late; and after a start with text there is no window server. So the driver switches off itself what is still on when the kernel says that the sleep begins. After the wake:
+
+| | What is on the screen |
+|---|---|
+| macOS had the display off, before the sleep or soon after it | What macOS wants, as after any dark |
+| macOS never had it off | The same picture as before, by itself, as soon as somebody uses the system again |
+| The kernel's text was there | The same text. With the firmware's picture what the kernel writes during the sleep is in the log only |
+| The system wakes for the network or an alarm | Nothing: the screen stays dark. Without a window server, as in single-user mode, it stays so for two minutes at most |
+
+If somebody else is at the ports in that very moment, as when a monitor is being plugged in, the driver waits for less than half a second for each, and then leaves the picture on for this sleep.
 
 | File, in `BroadcomBCM2712Display/` | What |
 |---|---|
@@ -259,11 +277,13 @@ After each start the log has `screen at 0x..., memory type 0x44`, and then one o
 | `WindowServer's pictures are shown from where they lie, if they are one piece of memory` | `every picture is copied: ...` says what is missing |
 | `a monitor with 21 modes, the first is 3840 x 2160 at 60 Hz` | From the EDID |
 | `port 0: the monitor has 3840 x 2160, state 0x70f` | **The monitor itself says that it has the signal.** With `0x60f` it does not say that it sees the scrambling, which 4K at 60 Hz needs: expect no picture then |
+| `port 1: channel 1 of the signal is missing at the monitor`, `port 1: channel 1 is there again after 24 s` | The monitor has the signal's clock and another channel, but not this one, so it has no picture. Look at the cable and its plugs |
 | `port 0 does not show 3840 x 2160: the firmware does not answer for the clock; it is tried again` | Said once. The port is dark and is tried every few seconds until the firmware answers. No mode is ruled out for it |
 | `port 0 shows the kernel's text again, 1920 x 1080 at 60 Hz` | Root has asked for it. A kernel whose messages are switched off at the console has this line in the system log only |
 | `HDMI 0 is ours; its monitor may go and come` | The watchdog's guard is there |
 | `the window server draws without the graphics chip: ...` | Ten seconds after the first picture, at a port of the driver's own: see "Known limits" |
 | `display 0: dark`, `display 0: awake` | macOS has switched the display off, and on |
+| `display 0: off while the machine sleeps`, `display 0: on again, as macOS did not have it off` | The system slept, and macOS had not switched the display off |
 
 `ioreg -rd1 -c BroadcomBCM2712Display` has the numbers for each port. **It also has the monitor's serial number,** where Apple's drivers put it: look before you pass the output on.
 
@@ -287,6 +307,7 @@ After each start the log has `screen at 0x..., memory type 0x44`, and then one o
 - With the firmware's picture nothing is done for a monitor that goes. When the monitor is switched to another input and back, the picture may not come back.
 - With two monitors the pictures of the second are copied. At 3840 x 2160 on both, with much that moves, the memory is probably not fast enough.
 - A cable that is changed for a worse one while the display is dark: a mode that it does not carry stays black until the monitor is plugged in once more.
+- At 4K and 50 or 60 Hz: a monitor that is pulled out in the dark stays one for macOS if its port does not notice the cable. The log and the windows are as if it slept.
 - A monitor that changes its list of modes without dropping its line is not noticed.
 - A monitor that needs more than ten seconds to raise its line after waking stays black until it is plugged in once more.
 - System Information lists no display on its graphics page. macOS looks there only for classes with Apple's names, and this driver does not take them.

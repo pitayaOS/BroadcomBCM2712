@@ -30,13 +30,23 @@
 //
 //  A monitor that is switched off, sleeps or shows another input answers just like one with a bad cable. Nobody can tell the two apart while they last, and one of them has a user in front of a black screen, so both get another
 //  mode. But a sleeper gives itself away: it does not have the other mode either, and later it does. If that took longer than twelve seconds, what was refused for now is offered again at once, and macOS has the fast mode
-//  back some seconds after the monitor has woken. One that wakes within these twelve seconds gets it with the next dark. For this a slower mode is asked about after each
-//  waking, too, as long as something is refused for now. If the mode after the refused one gets no signal either, all that is faster than the firmware's goes with it: macOS hears of two changes, not of one for each mode.
+//  back some seconds after the monitor has woken. For this a slower mode is asked about after each waking, too, as long as something is refused for now. If the
+//  mode after the refused one gets no signal either, all that is faster than the firmware's goes with it: macOS hears of two changes, not of one for each mode.
+//
+//  **One try while the port is lit.** A bad contact can come right by itself, and then it is often in a slower mode that this shows. So a mode that this monitor has shown is offered again once after its first refusal:
+//
+//  | The slower mode that is right now | The refused one is offered again |
+//  |---|---|
+//  | lacked the signal for four seconds or longer, up to 340 MHz | At once |
+//  | had it sooner, or is one above 340 MHz | After ten seconds in which its line has not dropped |
+//
+//  Modes that were refused meanwhile do not stand in its way. If it is refused again, it has to wait for the dark. A mode that the monitor has never shown gets no such try: with a weak cable that is one black screen more for nothing. Neither
+//  does a picture that comes and goes, see below: it was right in between all the time, so a slower mode that is right says nothing of it.
 //
 //  A picture that comes and goes is refused, too, for now. Each time that it goes counts for five minutes, and twelve are too many: at one every 5 s that is a minute, at one a minute a quarter of an hour, and one in five
 //  minutes is never too many. The first ten seconds after macOS has switched the display on do not count, as a monitor that wakes drops its line then.
 //
-//  **A refusal ends** when the monitor is plugged in anew. One of a mode that this monitor has shown in this run is for now only, as nothing but time has passed: the mode is offered again when a monitor that slept has woken,
+//  **A refusal ends** when the monitor is plugged in anew. One of a mode that this monitor has shown in this run is for now only, as nothing but time has passed: the mode is offered again once a slower one is right,
 //  see above, or in the dark, where nobody sees the list change, at the soonest after a minute. Each time that the same mode is refused again both wait eight times longer, up to eight hours, until it was right for two minutes
 //  on end. So is one of a mode for which the monitor never even had a clock, once, and only if it has shown another mode: it may have slept.
 //
@@ -67,6 +77,7 @@ public:
     static constexpr uint64_t kTrial = 14'000'000, kLongTrial = 28'000'000, kSlowTrial = 60'000'000;      ///< From the first lighting on; after that no other one, and the line's drops give no more time. The second: of a mode that the monitor has shown before. The third: up to 340 MHz
     static constexpr uint64_t kBlack = 45'000'000;                                             ///< The same for a mode shown since the plugging, from when it was right last: so long a screen may be black
     static constexpr uint64_t kSlept = 12'000'000, kSeldom = 10'000'000;                       ///< Whoever has a signal only after so long has slept; and from one question to the next then
+    static constexpr uint64_t kLate = 4'000'000, kSteady = 10'000'000;                         ///< For the one try while the port is lit: whoever lacks a plain signal for so long is no healthy monitor, which has it 1.6 to 2.2 s after the light, and has said so twice a second later; and how long any other mode has to be right first
     static constexpr uint64_t kPause = 60'000'000;                                             ///< Between the lightings anew of a monitor that says the same as before, if there is no other mode
     static constexpr uint64_t kPardon = 60'000'000, kDark = 5'000'000, kProves = 120'000'000;  ///< When a refusal may end, how long the port has to be dark by then, and how long the mode has to be right until the refusal is forgotten
     static constexpr uint32_t kMostLosses = 12;                                                ///< Of a good mode that comes and goes
@@ -167,6 +178,7 @@ public:
             _dark = now;
         }
         _isUnderWay = _isLit = false;
+        _offersAt = 0;
     }
     /// macOS has switched the display off, whether the port was lit or not: what is lit after it is no lighting anew
     void rests() { _isAnew = false; }
@@ -262,18 +274,23 @@ public:
     uint32_t anew() const { return _anew; }                     ///< How often it was lit anew since macOS wanted it, or since it was good last
     uint64_t litFor(uint64_t now) const { return now - _since; }
 
-    /// The port has been dark for a while, or a monitor that slept has woken in another mode: whether a refusal that was only for now ends, and allows() lets through what it did not
+    /// A slower mode is right, and it is time for the one try of what was refused: pardons() is to be called. It costs no question to the monitor
+    bool offers(uint64_t now) const { return _isLit && !_isUnderWay && _offersAt != 0 && now >= _offersAt; }
+    /// The port has been dark for a while, or a slower mode is right: whether a refusal that was only for now ends, and allows() lets through what it did not
     bool pardons(uint64_t now)
     {
-        if (_isLit ? !_hasWoken : now - _dark < kDark) {
+        const bool isTry = offers(now), isLong = !_isLit || _hasWoken;
+        if (_isLit ? !_hasWoken && !isTry : now - _dark < kDark) {
             return false;
         }
         for (uint32_t i = 0; i < _count; i++) {
             Refusal &one = _refused[i];
             const uint32_t before = one.times < 4 ? one.times - 1 : 3;
-            one.isDue = !one.isOver && _hasGood && isForNow(one) && ((_isLit && before == 0) || now - one.at >= kPardon << 3 * before);
+            one.isDue = !one.isOver && _hasGood && isForNow(one) && ((_isLit && before == 0) || now - one.at >= kPardon << 3 * before) && (isLong || hasTry(one));
+            one.isMild = one.isMild || isTry;
         }
         _hasWoken = false;
+        _offersAt = 0;
         for (bool isChanged = true; isChanged;) {               // one that another refusal still bars has its turn when that one ends
             isChanged = false;
             for (uint32_t i = 0; i < _count; i++) {
@@ -294,14 +311,15 @@ public:
     }
 
 private:
-    /// Faster than the firmware's; the monitor never had a clock. times: how often until now. isAll: it had no other mode either. isDue: only within pardons(). isOver: it is offered again, and only remembered
-    struct Refusal { Timing timing; uint64_t at; uint32_t times; bool isFast, isBlind, isAll, isDue, isOver; };
+    /// Faster than the firmware's; the monitor never had a clock. times: how often until now. isAll: it had no other mode either. isDue: only within pardons(). isOver: it is offered again, and only remembered. isMild: a mode was right since, so isAll does not count against what was shown. isRestless: it came and went
+    struct Refusal { Timing timing; uint64_t at; uint32_t times; bool isFast, isBlind, isAll, isDue, isOver, isMild = false, isRestless = false; };
     Refusal _refused[kMostRefused] = {};
     Timing _shown[kMostShown] = {}, _timing = {}, _good = {}, _pulled = {}, _lasted = {};
     uint32_t _count = 0, _shownCount = 0, _shownNow = 0, _rights = 0, _pulls = 0;               ///< _shownNow: a bit for each of _shown that was right since it was plugged in; _pulls: how often _pulled was pulled out while it was new
     uint32_t _anew = 0, _vain = 0, _forgotten = 0, _seen = 0;                                  ///< Since macOS wanted the mode, or it was good last: all lightings anew; those that count for most(); of them those for a word forgotten; and all bits of the signal that it has said
     uint64_t _since = 0, _next = 0, _heard = 0, _from = 0, _spoke = 0, _quick = 0;             ///< This lighting; the next question; its last answer, or the last gap; this lighting or the last gap, for all waits; its last answer; until when it is asked every second
     uint64_t _begun = 0, _wanted = 0, _lost = 0, _resumes = 0, _dark = 0, _right = 0, _lacks = 0;        ///< The trial; macOS's own lighting; the last Verdict::lost; no lighting anew before; the port's dark; when it was good; since when it does not have the signal, or 0
+    uint64_t _offersAt = 0;                                     ///< offers(), or 0
     uint64_t _losses = 0, _lossesAt = 0;                        ///< kLoss for each, less the time that has passed, as it was at _lossesAt
     Why _why = Why::hasForgotten;
     bool _answers = false, _isUnderWay = false, _hasGood = false, _hasLasted = false;      ///< The first: it says something at that address; the last: it has shown _lasted for longer than kNew
@@ -322,10 +340,12 @@ private:
     static constexpr bool isFaster(const Timing &timing, uint32_t firmwares) { return timing.clock > firmwares + firmwares / 400; }           // as PortNow::is(): the rate that is read back is a little less
     /// Not the pause, only whether it ends at all without a plugging
     bool isForNow(const Refusal &one) const { return hasShown(one.timing) || (one.isBlind && one.times == 1); }
+    /// Whether it is offered again while the port is lit. Only once: times grows with the next refusal
+    bool hasTry(const Refusal &one) const { return !one.isOver && one.times == 1 && !one.isRestless && hasShown(one.timing); }
     bool bars(const Refusal &one, const Timing &timing, uint32_t firmwares) const
     {
         const uint32_t clock = one.timing.clock;
-        return !one.isOver && (one.timing.isSameAs(timing) || (one.isAll && isFaster(timing, firmwares)) || (one.isFast && timing.clock >= clock - clock / 100 && !hasShown(timing)));
+        return !one.isOver && (one.timing.isSameAs(timing) || (one.isAll && isFaster(timing, firmwares) && !(one.isMild && hasShown(timing))) || (one.isFast && timing.clock >= clock - clock / 100 && !hasShown(timing)));
     }
     /// Whether a mode is to come back when the monitor has woken
     bool awaits() const
@@ -379,6 +399,12 @@ private:
         _hasGood = _isCertain = _wasRight = true;
         _right = now;
         _hasWoken = !_isScrambled && _lacks != 0 && now - _lacks >= kSlept;
+        _offersAt = 0;
+        for (uint32_t i = 0; i < _count; i++) {
+            if (hasTry(_refused[i])) {
+                _offersAt = !_isScrambled && _lacks != 0 && now - _lacks >= kLate ? _lacks : now + kSteady;
+            }
+        }
         _lacks = 0;
         uint32_t at = 0;
         while (at < kMostShown && at < _shownCount && !_shown[at].isSameAs(_timing)) {
@@ -398,7 +424,7 @@ private:
             _losses = _losses > now - _lossesAt ? _losses - (now - _lossesAt) : 0;
             _lossesAt = now;
             if (_losses > (kMostLosses - 1) * kLoss && !_isLast) {                  // the picture comes and goes
-                return refuses(now);
+                return refuses(now, true);
             }
             _losses += kLoss;
         }
@@ -444,10 +470,10 @@ private:
         _next = now + (!_isLast || now < _quick ? kEvery : kSeldom);
         return Verdict::waits;
     }
-    Verdict refuses(uint64_t now)
+    Verdict refuses(uint64_t now, bool isRestless = false)
     {
         _isUnderWay = false;
-        note({ _timing, now, 0, _isFast, !_hasClock, false, false, false });
+        note({ _timing, now, 0, _isFast, !_hasClock, false, false, false, false, isRestless });
         return Verdict::refused;
     }
     void note(Refusal one)
@@ -468,6 +494,49 @@ private:
         at = at < _count ? at : _count < kMostRefused ? _count++ : over < kMostRefused ? over : kMostRefused - 1;
         _refused[at] = one;
     }
+};
+
+/// For the log: a channel of the signal that is missing at the monitor while it has the clock and another channel, and that comes back. Only what two answers in a row say, after one lighting: a healthy monitor that wakes may
+/// lack a channel at one question. Once for as long as it lasts, however often the port is lit and in whatever mode
+class MissingChannels
+{
+public:
+    enum class Says : uint8_t { nothing, missing, back };
+    static constexpr uint32_t kCount = 3;
+    /// Another lighting: what was said before it is no first answer of two
+    void lit()
+    {
+        for (One &one : _channels) {
+            one.answers = 0;
+        }
+    }
+    /// After each answer, for each channel. `state`: DataLine::look()'s
+    Says word(uint32_t channel, uint32_t state, uint64_t now)
+    {
+        One &one = _channels[channel];
+        const bool isThere = (state >> (1 + channel) & 1) != 0;
+        if ((state & 1) == 0 || (one.isMissing ? !isThere : isThere || (state & 0xe) == 0)) {          // as the log has it, or nobody can tell
+            one.answers = 0;
+            one.first = 0;
+            return Says::nothing;
+        }
+        one.first = one.first != 0 ? one.first : now;
+        if (++one.answers < 2) {
+            return Says::nothing;
+        }
+        one.isMissing = !one.isMissing;
+        one.lasted = one.first - one.since;
+        one.since = one.first;
+        one.answers = 0;
+        one.first = 0;
+        return one.isMissing ? Says::missing : Says::back;
+    }
+    /// How long it was missing, after Says::back
+    uint64_t lasted(uint32_t channel) const { return _channels[channel].lasted; }
+
+private:
+    /// first: the first answer that is not as the log has it; since: when that changed last
+    struct One { uint64_t first, since, lasted; uint32_t answers; bool isMissing; } _channels[kCount] = {};
 };
 
 } // namespace Display

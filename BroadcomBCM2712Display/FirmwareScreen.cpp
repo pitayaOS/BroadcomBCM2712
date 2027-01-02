@@ -115,4 +115,14 @@ void FirmwareScreen::textAgain()
     platform->setConsoleInfo(nullptr, kPEEnableScreen);
 }
 
+void FirmwareScreen::textGoesOn()
+{
+    IOPlatformExpert *platform = IOService::getPlatform();
+    if (canTextWrite() || platform == nullptr) {
+        return;
+    }
+    __atomic_store_n(&canTextWrite_, true, __ATOMIC_RELEASE);
+    platform->setConsoleInfo(nullptr, kPEEnableScreen);
+}
+
 } // namespace screen

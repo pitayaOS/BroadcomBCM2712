@@ -43,6 +43,13 @@ uint32_t BroadcomBCM2712DisplayPort::takeEvents()
     return events;
 }
 
+void BroadcomBCM2712DisplayPort::forgetWake()
+{
+    const IOInterruptState interrupts = IOSimpleLockLockDisableInterrupt(_lock);
+    _events &= ~static_cast<uint32_t>(kAwake);
+    IOSimpleLockUnlockEnableInterrupt(_lock, interrupts);
+}
+
 void BroadcomBCM2712DisplayPort::tell(uint32_t events)
 {
     const IOInterruptState interrupts = IOSimpleLockLockDisableInterrupt(_lock);

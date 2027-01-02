@@ -243,7 +243,7 @@ void PlugThread::watch()
         for (uint32_t n = 0; n < 2; n++) {
             const uint32_t port = (_rounds + n) % 2;                        // each is the first in every other round, as only one of them may read
             if (isHot(port)) {
-                _hot[port].step(_now, _plugs.look(port), _plugs.isDeaf(), _sides[port].port->isGivenUp(), !_hasRead);
+                _hot[port].step(_now, _plugs.look(port), _plugs.isDeaf(), _sides[port].port->isGivenUp(), !_hasRead, _sides[port].port->isMuteNow());
             }
             wait = isHot(port) && _hot[port].isBusy() && wait > _plugs.kBusy ? _plugs.kBusy : wait;
         }
@@ -309,7 +309,7 @@ Display::Judged PlugThread::readEDID(BroadcomBCM2712HdmiPort &port)
     }
     for (uint32_t n = 0; !enter(); n++) {                                   // whoever else has the watchdog has it for some milliseconds. The pair's lock is held: not for long
         if (n == 100) {
-            return Display::Judged::nobody;
+            return Display::Judged::unclear;
         }
         IOSleep(5);
     }

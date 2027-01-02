@@ -38,6 +38,7 @@
 #include "AppleState.hpp"
 #include "AppleSurface.hpp"
 #include "BroadcomBCM2712DisplayPort.hpp"
+#include "LightColours.hpp"
 #include "ColorMatrix.hpp"
 #include "Compositor.hpp"
 #include "IOMobileFramebuffer.hpp"
@@ -93,12 +94,17 @@ public:
     void swapReportAsked();
     void publishLostReports();
 
-    // Colour filters: accepted only if they change nothing, since nothing here can apply another
+    // Colour filters, Night Shift and the system's gamma: applied by the port. One that cannot takes only those that change nothing
+    uint64_t set_matrix(unsigned int place, unsigned long long const (*matrix)[3][3]) override;
+    uint64_t set_block(task_t task, unsigned int type, unsigned int second, unsigned long long const *numbers, unsigned int count, unsigned char const *bytes, unsigned long size) override;
     uint64_t swap_set_color_matrix(IOMFBColorFixedMatrix *matrix, IOMFBColorMatrixFunction function, unsigned int) override;
     uint64_t set_color_filter_scale_gated(int scale) override;
 
     /// "Show Straight" and "Pointer Layer", for root: which way the next picture goes. "Text Console": the kernel's text again, see askForText()
     IOReturn setProperties(OSObject *properties) override;
+
+    /// The kernel's word that the machine falls asleep or wakes: see machineSleeps()
+    IOReturn callPlatformFunction(const OSSymbol *name, bool mayWait, void *a, void *b, void *c, void *d) override;
 
 private:
     IOCommandGate *gate() const { return static_cast<IOCommandGate *>(frame::apple::display::CommandGate::read(this)); }
@@ -134,7 +140,7 @@ private:
     Display::Plug _plug, _newPlug;              ///< As looked at last, and room for the next look. Here and not on a stack: they are large
     Display::Monitor _monitor;                  ///< Its modes: what the monitor and the port can both do, the preferred one first
     DisplayMode _described[Display::Monitor::kMostModes];       ///< The same list for DisplayProperties.h: too large for the stack
-    bool _isRecovery;                           ///< macOS runs as Recovery: Monitor::sizeToTell()
+    const char *_withoutDesktop;                ///< What kind of start without a desktop this is, for the log: macOS Recovery, or the first one behind an installation. Null in every other: Monitor::sizeToTell()
     uint32_t _widthCm;                          ///< Of the monitor, as macOS was told: 0 if nobody knows
     uint32_t _pluggings;                        ///< How many monitors have been noticed so far: PortState's number for this one
     unsigned _retries;                          ///< How often all its modes have been listed again since light() last worked
@@ -146,6 +152,7 @@ private:
     bool _isAnnounced;                          ///< macOS has been told of a monitor, and not yet that it has gone
     IOInterruptEventSource *_events;            ///< The port has something to tell
     IOTimerEventSource *_rest, *_watch;
+    IOTimerEventSource *_afterSleep;            ///< Runs only between the machine's sleep and the moment in which its picture comes back, if macOS has not had the display off
 
     /// One picture's memory at the port, a page, and what we know of it
     struct Side {
@@ -227,6 +234,14 @@ private:
         kDarkChanges, kPlugs, kModeChanges, kModesRefused, kSwapsWhileDark, kEmptySwapsWhileLit, kSwapsOfAnotherSize, kDroppedSwaps, kOtherLayers, kNotDrawable, kPointerMoves, kLate, kNumbers };
     OSNumber *_numbers[kNumbers];               ///< The same, in the registry. From kDarkChanges to before kDroppedSwaps null if the port is as before, and kPointerMoves without a layer for the pointer
     uint32_t _refusedMatrices;                  ///< One bit for each function whose matrix was refused: said once in the log
+    static constexpr uint32_t kFilterFunction = 2;      ///< Of swap_set_color_matrix(): the accessibility settings' filter
+    Compositor::ColorMatrix _filter;            ///< Only with _hasFilter. This and the next with the gate closed, but for the look at _hasFilter in swap_set_color_matrix()
+    bool _hasFilter;
+    int _coloursOf;                             ///< Whose colours these are: the number of the WindowServer that set them, or 0
+    Display::PictureColours _night;             ///< Night Shift, and below the system's gamma: both with the gate closed
+    Display::SystemGamma _gamma;
+    bool _saysNoGamma;                          ///< The log has it that a curve was refused
+    uint64_t _filterMark;                       ///< Of the filter that is on, 0 without one: read without the gate, as the same one comes with each picture
     bool _logsAll;                              ///< The boot argument bcm2712-log: swaps and the time that copies take
     uint64_t _litAt;                            ///< When the port was lit, in microseconds, until macOS's first picture after it; else 0
     uint64_t _lastEnd;                          ///< When swaps ended last, in microseconds. Only with a queue
@@ -290,6 +305,16 @@ private:
     void hasRested();
     static void watchPort(OSObject *owner, IOTimerEventSource *timer);
     static constexpr uint32_t kWatchMilliseconds = 250;
+    static constexpr uint32_t kSleepPatience = 400, kAwakeMilliseconds = 250;       ///< So long somebody else may be at the port before it is left lit in a sleep, in milliseconds; and from one look at the machine to the next
+    static constexpr uint64_t kAlarmWake = 120'000'000;         ///< Microseconds: longer than a wake by the alarm lasts as a rule. mayShow()
+    uint64_t _wokeAt;                           ///< In microseconds
+    void machineSleeps();
+    bool goesOff();
+    void goesDark(const Display::Steps &steps);
+    void machineRuns();
+    void looksAwake();
+    bool mayShow() const;
+    static void sleepIsOver(OSObject *owner, IOTimerEventSource *);
     static IOReturn setMode(OSObject *owner, void *color, void *timing, void *, void *);
 
     bool publishLimits();
@@ -362,6 +387,13 @@ private:
     void takeFilms(bool isWanted);
     void describeFilm(IOSurface *surface);
     static IOReturn switchWays(OSObject *owner, void *properties, void *, void *, void *);
+    static IOReturn takeFilter(OSObject *owner, void *given, void *, void *, void *);
+    static uint64_t markOf(const Compositor::ColorMatrix &matrix, int sender);
+    static IOReturn takeNight(OSObject *owner, void *colours, void *, void *, void *);
+    static IOReturn takeGamma(OSObject *owner, void *swap, void *mask, void *words, void *);
+    void forgetColours();
+    void forgetOldColours();
+    bool putColours(const Compositor::ColorMatrix *filter, const Display::PictureColours &night, const Display::PictureColours &gamma);
     static IOReturn saveShown(OSObject *owner, void *properties, void *, void *, void *);
     void blacken();
     bool screenIsBehind() const;

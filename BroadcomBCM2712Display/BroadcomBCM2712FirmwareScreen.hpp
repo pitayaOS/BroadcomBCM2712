@@ -11,6 +11,7 @@
 //  When macOS switches the display off, the signal stays on. The screen then shows either its last picture or black, which on an OLED is off.
 //  It is black; BLACK_IN_THE_DARK=0 builds a driver that keeps the picture, for tests. The boot argument
 //  bcm2712-display-dark goes before that: 0 keeps the picture, 1 makes it black.
+//  While the whole machine sleeps it is the same, also if the kernel's text is on the screen. That is put aside then and comes back with the light.
 //
 //  It takes the node, so it decides whether the ports behind this picture become the driver's own: WhichWay.hpp. Then it makes a BroadcomBCM2712HdmiPort for each, which take its place, and macOS never sees this one. If one
 //  has no monitor at the start it is dark and waits for its own. If the ports are not as expected all stays as the firmware has made it, and the log says why.
@@ -70,7 +71,8 @@ public:
     uint32_t late() const override { return _flip.late(); }
     bool isWatched() const override { return _flip.isAdopted() || _hasLists || _searches[0].isOpen() || _searches[1].isOpen(); }
     Shown watch() override;
-    void endConsole() override { _firmware.beforePicture(); }
+    Text keepsText(const Display::Timing *mode) override;
+    void endConsole() override;
 
 private:
     Picture _screen;                            ///< The firmware's
@@ -78,6 +80,10 @@ private:
     IORegistryEntry *_counted;                  ///< Port 1's node in the device tree, for user space, or null
     bool _isOneOfTwo;                           ///< Port 1 has a screen of its own (bcm2712-display-screens=2)
     screen::FirmwareScreen _firmware;           ///< Its memory, and the kernel's text in it
+    uint32_t *_textRoom;                        ///< For that text while the machine sleeps: of the size of the screen, from the start on, as a sleep is no time to ask for memory, until WindowServer's first picture. Null: none
+    bool _keepsText, _isTextAside;              ///< keepsText() has said so, and darken() comes next; it is in there, and light() brings it back
+    IOByteCount textBytes() const { return static_cast<IOByteCount>(_screen.rowBytes) * _screen.height; }
+    void forgetTextRoom();
     OSData *_edid;                      ///< Of the monitor at HDMI 0, or null. It can hold a serial number: never into a log
 
     uint64_t _address;                          ///< The firmware's picture, for the picture unit

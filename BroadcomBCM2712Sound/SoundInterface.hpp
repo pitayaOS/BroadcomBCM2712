@@ -19,7 +19,7 @@ inline constexpr const char *kPortNumber = "HDMI Sound Port", *kPortEntrance = "
 /// callPlatformFunction() of the port. First parameter: the rate, or 0 for the end, before which the channel has to stand. In the dark it is kept for the waking, and the answer is good;
 /// asked again there, it is kept again
 inline constexpr const char *kPlay = "bcm2712-hdmi-sound-play";
-/// The same, without parameters: kIOReturnSuccess once the port has been told to begin. Before that the channel must not run. Never waits: while a mode is being set up at either port, or a monitor's EDID is read, the answer is no, too.
+/// The same. First parameter: null, or a uint32_t that is set to how often the port has been lit, unless the answer is kIOReturnBusy. kIOReturnSuccess once the port has been told to begin, also in the dark after that; kIOReturnNotReady again when it is somebody else's for good. Before that the channel must not run. Never waits: while a mode is being set up at either port, or a monitor's EDID is read, the answer is no, too.
 /// It stays no if the port's begin failed at the lighting: so whoever waits asks kPlay again from time to time
 inline constexpr const char *kReady = "bcm2712-hdmi-sound-ready";
 
