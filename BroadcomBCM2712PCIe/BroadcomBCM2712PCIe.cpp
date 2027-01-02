@@ -15,6 +15,8 @@
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOUserClient.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 
 #define super IOPCIHostBridge
 #define log(format, ...) IOLog("BroadcomBCM2712PCIe: " format "\n", ##__VA_ARGS__)
@@ -134,8 +136,36 @@ void BroadcomBCM2712PCIe::startWatching()
         log("watch: cannot start");
         return;
     }
+    _sleepNotice = registerPrioritySleepWakeInterest(&hearOfSleep, this);
+    if (_sleepNotice == nullptr) {
+        log("watch: nobody tells when the computer sleeps");
+    }
     setProperty("Too Many Link Errors", kOSBooleanFalse);                // somebody looks: without this BroadcomBCM2712NVMe does not let the link sleep
     _watchTimer->setTimeoutMS(1000);
+}
+
+/// From the root domain of IOKit's power management, with its lock: so nothing here takes one. Before the first driver goes to sleep, and when the last one is awake. A look that is under way is waited for. That is a fraction of a
+/// millisecond, or some two seconds if it is just giving the link another speed. IOPCIFamily hears of it in the same way
+IOReturn BroadcomBCM2712PCIe::hearOfSleep(void *target, void *, UInt32 type, IOService *, void *argument, vm_size_t size)
+{
+    BroadcomBCM2712PCIe *const me = static_cast<BroadcomBCM2712PCIe *>(target);
+    const IOPMSystemCapabilityChangeParameters *const change = static_cast<const IOPMSystemCapabilityChangeParameters *>(argument);
+    if (type != kIOMessageSystemCapabilityChange || change == nullptr || size < sizeof(*change)) {
+        return kIOReturnSuccess;
+    }
+    const uint32_t flags = change->changeFlags;
+    const PCIe::News news = PCIe::newsOf((flags & kIOPMSystemCapabilityWillChange) != 0, (flags & kIOPMSystemCapabilityDidChange) != 0, (change->fromCapabilities & kIOPMSystemCapabilityCPU) != 0,
+        (change->toCapabilities & kIOPMSystemCapabilityCPU) != 0);
+    if (news == PCIe::News::sleeps) {
+        constexpr uint32_t kLongest = 3000;                             // milliseconds
+        me->_pause.begin();
+        for (uint32_t waited = 0; me->_pause.isBusy() && waited < kLongest; waited++) {
+            IOSleep(1);
+        }
+    } else if (news == PCIe::News::isAwake) {
+        me->_pause.end();
+    }
+    return kIOReturnSuccess;
 }
 
 static void logWatched(const char *when, const PCIe::Watched &w, bool isOnce = false)
@@ -152,6 +182,13 @@ static void logWatched(const char *when, const PCIe::Watched &w, bool isOnce = f
 
 void BroadcomBCM2712PCIe::watch(IOTimerEventSource *timer)
 {
+    if (!_pause.enter()) {
+        timer->setTimeoutMS(1000);
+        return;
+    }
+    if (_pause.isOver() && _link.isKnown() && !_link.begin()) {         // it clears the errors of the sleep, and the last looks. Without an answer it is looked for again, as at the start
+        _linkLooks = 0;
+    }
     IOPCIAddressSpace port, drive;
     port.bits = 0;
     for (UInt8 device = 0; device < 2; device++) {                  // the root port: 0:0:0 on the BCM2712, 0:1:0 in QEMU
@@ -193,6 +230,7 @@ void BroadcomBCM2712PCIe::watch(IOTimerEventSource *timer)
     } else if (_link.isKnown()) {
         watchLink();
     }
+    _pause.leave();
     timer->setTimeoutMS(1000);
 }
 
@@ -280,7 +318,7 @@ IOReturn BroadcomBCM2712PCIe::setProperties(OSObject *properties)
 /// On the work loop of watch()
 IOReturn BroadcomBCM2712PCIe::changeSpeed(uint32_t speed)
 {
-    if (!_link.isKnown()) {
+    if (!_link.isKnown() || !_pause.enter()) {
         return kIOReturnNotReady;
     }
     _speedWanted = speed;
@@ -288,6 +326,7 @@ IOReturn BroadcomBCM2712PCIe::changeSpeed(uint32_t speed)
     const bool back = _link.setSpeed(speed);
     log("asked for generation %u: %s, now %u", speed, back ? "trained again" : "THE LINK DID NOT COME BACK IN TIME", _link.speed());
     publishLink();
+    _pause.leave();
     return back ? kIOReturnSuccess : kIOReturnTimeout;
 }
 
@@ -355,6 +394,10 @@ bool BroadcomBCM2712PCIe::rangesClearOf(IOService *provider, const PCIe::Memory 
 
 void BroadcomBCM2712PCIe::free()
 {
+    if (_sleepNotice != nullptr) {
+        _sleepNotice->remove();                                         // waits for hearOfSleep()
+        _sleepNotice = nullptr;
+    }
     if (_watchTimer != nullptr) {
         _watchTimer->cancelTimeout();
         if (_watchLoop != nullptr) {

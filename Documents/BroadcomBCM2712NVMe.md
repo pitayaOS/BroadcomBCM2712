@@ -21,7 +21,9 @@ It needs [BroadcomBCM2712PCIe](BroadcomBCM2712PCIe.md). Read the warnings there 
 | Commands that end with an error, a drive that stops answering | Experimental |
 | The disk is kept if the drive has answered late ("The last look", below) | Experimental |
 | The link sleeps when idle | Experimental, and off by default. No gain is known |
-| Sleep of the system, pulling the drive out, updates of the drive's firmware | Not supported yet |
+| Sleep of the system ("A sleep of the computer", below) | Works, with a kernel that sleeps |
+| The computer restarts if it loses macOS's own drive in a sleep | Experimental |
+| Pulling the drive out, updates of the drive's firmware | Not supported yet |
 
 ## What you need
 
@@ -62,7 +64,11 @@ If the driver finds that Apple's code would use cached lists after all, it does 
 
 **A drive that is given up** may not touch memory any more. Apple's driver gives the memory of all open commands back, but does not stop the drive; one that goes on later would read and write memory that is somebody else's by then. So its right to do so is taken away first, at the drive, or at the port above it if the drive is silent. The log says `the drive is given up, and may not touch memory any more`. On a healthy Pi that line never comes. With `STILL TOUCH` or `IT COULD NOT BE KEPT OUT OF THE MEMORY` in it, restart at once. **This protection is experimental.**
 
-**The drive's rest.** A drive can be given a table that says when it rests and how deeply. Apple's driver gives none, and some drives then rest too deeply. This driver makes a table out of the drive's own list of states, and uses only those that take at most 5 ms in and 5 ms back. With the Sandisk drive a read after 0.3 seconds of rest takes 0.4 ms in place of 78. The drive never stores the table. If commands take over a second with it, the maker's table comes back until the next start. An administrator's program can set the property `Drive Rest`, in microseconds; 0 is the maker's table. That, too, holds until the next start.
+**A sleep of the computer.** Apple's driver lets the last commands end, tells the drive that it is going to be shut down, and makes it ready anew at the wake. If it loses the drive on the way, it takes the disk away, and the sleep or the wake goes on. Without the disk that macOS runs from, the computer would then stand there until somebody pulls the plug. So for that disk, and only from the beginning of the sleep until the first read, write or flush that goes well after it, the driver takes the drive's right to touch memory away and **makes the kernel panic on purpose, so that the board restarts**. The panic says `the drive did not come back from sleep`, or `the drive stopped answering while the computer went to sleep`. A drive that is only slow does not cause it: a command has at least 25 seconds, the way into the shutdown 25, and getting ready as long as the drive itself says that it needs. After the wake the drive has 2 seconds to answer at all; the PCI Express standard gives it one.
+
+Another drive, one that macOS does not run from, never restarts the computer: its disk is gone, as when it is lost while the computer is awake. That loss is not changed by this, for macOS's own disk neither. Which disk it is, the driver finds out at each sleep, from what is mounted at `/`.
+
+**The drive's rest.** A drive can be given a table that says when it rests and how deeply. Apple's driver gives none, and some drives then rest too deeply. This driver makes a table out of the drive's own list of states, and uses only those that take at most 5 ms in and 5 ms back. With the Sandisk drive a read after 0.3 seconds of rest takes 0.4 ms in place of 78. The drive never stores the table. If commands take over a second with it, the maker's table comes back until the next start; what takes long around a sleep of the computer does not count. The drive is asked for its maker's table once, at the start, so a drive that keeps this driver's over a sleep causes no mix-up. An administrator's program can set the property `Drive Rest`, in microseconds; 0 is the maker's table. That, too, holds until the next start.
 
 | File, in `BroadcomBCM2712NVMe/` | What |
 |---|---|
@@ -70,6 +76,7 @@ If the driver finds that Apple's code would use cached lists after all, it does 
 | `Care.hpp` | What to do to the memory, and when |
 | `Rescue.hpp` | Whether the disk is given up because of an old command |
 | `Rest.hpp`, `Sleep.hpp` | The drive's rest; the link's sleep |
+| `PowerChange.hpp` | When the loss of the drive around a sleep of the computer ends in a restart |
 | `Ages.hpp`, `Firmware.hpp` | How long commands take; which partition is FIRMWARE |
 | `IONVMeController.hpp`, `AppleNVMe*.hpp` | Declarations of Apple's classes. The first chooses between `IONVMeController-26.hpp` and `IONVMeController-27.hpp`, which are generated: do not edit those two |
 
@@ -85,6 +92,7 @@ The files in the rows from `Care.hpp` to `Firmware.hpp` have no kernel dependenc
 | `Ages` | How many commands took how long, and the longest |
 | `Drive's Rest` | The drive's states, its maker's table and the one in use |
 | `Link Sleep` | Only if it was asked for |
+| `macOS Runs From It` | Only once the computer has slept: whether the loss of this drive in a sleep restarts the computer |
 
 The log has a line at the start and one for the drive's rest. After that it speaks only of what is wrong, for example a line with `beat:` while a command is under way for over a second.
 
@@ -99,6 +107,7 @@ The unit tests run the care for the memory against a model of a cache. Real dama
 
 - With the Samsung 970 EVO Plus, 150 to 180 reads of a start take about a second each under macOS. Under Linux the same drive has none over 8.3 ms. The cause is not known.
 - An answer that comes after the last look is lost, and the disk with it.
+- If macOS's own disk is lost while the computer is awake, the computer stays as it is, without its disk. Somebody has to restart it.
 - Errors of the medium go to the caller. Apple's driver does not try again.
 
 ## Sources
@@ -106,7 +115,7 @@ The unit tests run the care for the memory against a model of a cache. Real dama
 | What | From | Licence |
 |---|---|---|
 | How Apple's driver works; names, order and sizes of its classes | IONVMeFamily in Apple's Kernel Debug Kits for 26.5 and 27.3.1, as seen in the binaries. The headers hold declarations only, see [CREDITS](../CREDITS.md) | - |
-| How the kernel treats caches, copies and timers | Apple's XNU, read; nothing copied | APSL |
+| How the kernel treats caches, copies, timers and sleep | Apple's XNU, read; nothing copied | APSL |
 | Power states and the table for the drive's rest | The NVMe standard, and what the drives say of themselves | - |
 | The link's sleep | The PCI Express standard; `IOPCIDevice::setASPMState` is Apple's public call | - |
 | The mark against mounting (`autodiskmount`) | As seen in the binary of macOS's `diskarbitrationd` | - |

@@ -9,11 +9,14 @@
 #include "BroadcomBCM2712NVMe.hpp"
 #include "AppleNVMeRequest.hpp"
 #include "Firmware.hpp"
+#include <IOKit/IOBSD.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <IOKit/storage/IOMedia.h>
 #include <ptrauth.h>
+#include <sys/mount.h>
+#include <sys/vnode.h>
 
 #define log(format, ...) IOLog("BroadcomBCM2712NVMe: " format "\n", ##__VA_ARGS__)
 
@@ -284,6 +287,7 @@ uint64_t BroadcomBCM2712NVMe::ClearPendingRequest(unsigned int command, AppleNVM
     absolutetime_to_nanoseconds(ended, &now);
     const uint8_t number = request == nullptr ? 0 : static_cast<uint8_t>(request->field<uint32_t>(AppleNVMeRequest::kWord0));
     const uint64_t block = request == nullptr ? 0 : static_cast<uint64_t>(request->field<uint32_t>(AppleNVMeRequest::kWord11)) << 32 | request->field<uint32_t>(AppleNVMeRequest::kWord10);
+    const bool isGood = request != nullptr && request->field<IOReturn>(AppleNVMeRequest::kResult) == kIOReturnSuccess;
     IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
     const Plan plan = _ledger->end(command);
     if (command < kCommands) {
@@ -292,6 +296,7 @@ uint64_t BroadcomBCM2712NVMe::ClearPendingRequest(unsigned int command, AppleNVM
     }
     if (work.since != 0) {
         absolutetime_to_nanoseconds(NVMe::openFor(ended, work.since), &age);
+        _change.ended(work.kind == NVMe::Kind::admin, isGood);
         _ages.add(work.kind, age);
         _slow.end(work.kind, work.around, now, age, work.length, block, number);
         if (_takes) {
@@ -451,9 +456,60 @@ uint64_t BroadcomBCM2712NVMe::SetFatalState(bool fatal)
     _gaveUp = true;
     if (fatal) {
         keepOut();
+        IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+        const NVMe::Way lost = _change.lostOnTheWay();
+        IOSimpleLockUnlockEnableInterrupt(_lock, state);
+        if (lost != NVMe::Way::none) {                  // else the computer would stand there, without its disk, until somebody pulls the plug
+            panic("BroadcomBCM2712NVMe: the drive %s. macOS runs from it and cannot go on without it, so the computer restarts",
+                lost == NVMe::Way::up ? "did not come back from sleep" : "stopped answering while the computer went to sleep");
+        }
         tellInstaller(this, "the drive does not answer any more, and was given up");
     }
     return IONVMeController::SetFatalState(fatal);
+}
+
+#pragma mark - The sleep of the computer
+
+/// On a thread of its own, without a lock, and before anything is asked of the drive. IOKit calls for it only when the drive's state changes, and what getPowerState() gives is still the state before
+uint64_t BroadcomBCM2712NVMe::ThreadEntry()
+{
+    const bool goesUp = getPowerState() != static_cast<UInt32>(GetActivePowerState()), runs = !goesUp && runsMacOS();
+    IOInterruptState state = IOSimpleLockLockDisableInterrupt(_lock);
+    _change.begin(goesUp, runs, _gaveUp);
+    IOSimpleLockUnlockEnableInterrupt(_lock, state);
+    if (!goesUp) {
+        setProperty("macOS Runs From It", runs);
+    }
+    return IONVMeController::ThreadEntry();             // at its end it gives this object back, and the next change may have begun already: nothing after it
+}
+
+
+/// The disk that is at "/" has its name in the kernel's list of what is mounted, and is somewhere below this driver, or it is not. Nothing is read from a drive. macOS has its swap files in the same container as its root
+bool BroadcomBCM2712NVMe::runsMacOS()
+{
+    const vnode_t root = vfs_rootvnode();
+    if (root == nullptr) {
+        return false;
+    }
+    char mounted[64];
+    strlcpy(mounted, vfs_statfs(vnode_mount(root))->f_mntfromname, sizeof(mounted));
+    vnode_put(root);
+    IORegistryIterator *all = IORegistryIterator::iterateOver(this, gIOServicePlane, kIORegistryIterateRecursively);
+    bool found = false;
+    for (int tries = 0; all != nullptr && !found && tries < 5; tries++) {
+        all->reset();
+        while (IORegistryEntry *const entry = found ? nullptr : all->getNextObject()) {
+            OSObject *name = OSDynamicCast(IOMedia, entry) != nullptr ? entry->copyProperty(kIOBSDNameKey) : nullptr;
+            const OSString *const disk = OSDynamicCast(OSString, name);
+            found = disk != nullptr && NVMe::isMountedFrom(mounted, disk->getCStringNoCopy());
+            OSSafeReleaseNULL(name);
+        }
+        if (all->isValid()) {                           // else the registry has changed meanwhile, and the rest was not seen
+            break;
+        }
+    }
+    OSSafeReleaseNULL(all);
+    return found;
 }
 
 IOPCIDevice *BroadcomBCM2712NVMe::portAbove(IOService *drive)
@@ -715,6 +771,7 @@ void BroadcomBCM2712NVMe::beat(IOTimerEventSource *timer)
     const bool hasSlow = _slow.count() != _slowTold;
     const NVMe::Slow slow = hasSlow ? _slow : NVMe::Slow { };
     const uint64_t rescues = _rescues, answersTaken = _answersTaken, moreTimes = _moreTimes;
+    const bool changes = _change.isUnderWay();
     IOSimpleLockUnlockEnableInterrupt(_lock, state);
     if (stood != 0) {
         log("this beat comes %llu ms after the one before: a standstill, or the clock jumped. %u commands open, the oldest for %llu ms", stood / NVMe::kMillisecond, open,
@@ -752,7 +809,7 @@ void BroadcomBCM2712NVMe::beat(IOTimerEventSource *timer)
         say(quiet);
     }
     const uint32_t states = _sleep.states;
-    const NVMe::Wake wake = _sleep.look(late != 0, linkHasErrors());
+    const NVMe::Wake wake = changes ? NVMe::Wake::no : _sleep.look(late != 0, linkHasErrors());     // what takes long around a sleep of the computer says nothing about the link's, or the drive's rest
     if (wake != NVMe::Wake::no) {
         log("the link does not sleep any more until the next start: %s%s", wake == NVMe::Wake::slowCommands ? "commands take over a second" : "too many errors on it",
             _sleep.states != 0 ? "; THE DRIVE DOES NOT TAKE THAT YET" : "");
@@ -760,7 +817,7 @@ void BroadcomBCM2712NVMe::beat(IOTimerEventSource *timer)
     if (wake != NVMe::Wake::no || _sleep.states != states) {
         publishSleep();
     }
-    if (_restDoubt.look(_restOurs, late != 0, stood != 0)) {            // now they have ended, and the drive takes commands
+    if (_restDoubt.look(_restOurs, late != 0, stood != 0, changes)) {            // now they have ended, and the drive takes commands
         _restGivenUp = true;
         log("the drive rests as its maker wants it until the next start: commands took over a second");
         changeRest(NVMe::kMakersRest);
@@ -881,7 +938,7 @@ IOReturn BroadcomBCM2712NVMe::restFeature(bool sets, bool waits, uint32_t select
     return result;
 }
 
-/// `isReset`: at the start, and when its power comes back, the drive has its maker's table again, so it is asked for that first. (After an error Apple's driver resets nothing: it gives the drive up.) Whatever fails here: the drive works as it did without this.
+/// `isReset`: at the start, and when its power comes back. A drive has its maker's table then; but there may be one that keeps ours over a sleep, so it is asked for its maker's only once, at the start, before it has ever had ours. (After an error Apple's driver resets nothing: it gives the drive up.) Whatever fails here: the drive works as it did without this.
 bool BroadcomBCM2712NVMe::setRest(bool isReset)
 {
     const NVMe::PowerStates &states = _powerStates;
@@ -896,7 +953,7 @@ bool BroadcomBCM2712NVMe::setRest(bool isReset)
     }
     uint64_t makers[NVMe::kPowerStates], table[NVMe::kPowerStates], now[NVMe::kPowerStates];
     uint32_t word = 0;
-    if (isReset) {
+    if (NVMe::asksForMakers(isReset, _knowsMakers)) {
         const IOReturn result = restFeature(false, false, 0, makers, &word);
         if (result != kIOReturnSuccess) {
             log("the drive does not tell its table for its rest: %x", result);
@@ -925,7 +982,7 @@ bool BroadcomBCM2712NVMe::setRest(bool isReset)
         if (!ours) {
             memcpy(table, makers, sizeof(table));
         }
-        if (ours || was) {                              // else the maker's is there already, and stays
+        if (NVMe::writesTable(ours, was)) {             // else the maker's is there already, and stays
             word = ours || rests;
             const IOReturn result = restFeature(true, !isReset, 0, table, &word);
             if (result != kIOReturnSuccess) {

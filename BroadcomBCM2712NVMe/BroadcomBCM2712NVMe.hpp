@@ -13,6 +13,7 @@
 //  Also, if it is asked for, the link sleeps while the drive has nothing to do; Sleep.hpp says when.
 //  The drive is told when to rest and how deeply, so that the next read does not come late; Rest.hpp says how that is decided.
 //  And before Apple's driver gives the disk up because of a command that is too old, the answers that nobody has taken are taken; Rescue.hpp says how.
+//  If the disk that macOS runs from is lost around a sleep of the computer, the computer restarts; PowerChange.hpp says when.
 //
 //  It matches the same drives as Apple's GenericNVMeSSD, with a higher score.
 //
@@ -25,6 +26,7 @@
 #include "AppleNVMeBuffer.hpp"
 #include "Care.hpp"
 #include "IONVMeController.hpp"
+#include "PowerChange.hpp"
 #include "Rescue.hpp"
 #include "Rest.hpp"
 #include "Sleep.hpp"
@@ -74,6 +76,8 @@ public:
     uint64_t CommandTimeout(AppleNVMeRequest *request) override;
     /// Apple's driver gives the disk up. Its handler does that, too, and so it can happen in the middle of our CommandTimeout()
     uint64_t SetFatalState(bool fatal) override;
+    /// The thread with which Apple's driver goes to sleep and comes back. Not setPowerState(), which only starts it: a release kernel ends a driver that hangs there only if that method is Apple's
+    uint64_t ThreadEntry() override;
     void keepOut();
     static IOPCIDevice *portAbove(IOService *drive);
 
@@ -125,6 +129,7 @@ private:
         }
         void restore(uint32_t control) { drive->extendedConfigWrite16(express + 0x10, static_cast<uint16_t>(control)); }
     };
+    bool runsMacOS();                           ///< The root file system was mounted from this drive
     void letLinkSleep(IOService *provider);
     IOReturn restFeature(bool sets, bool waits, uint32_t select, uint64_t *table, uint32_t *word);
     bool changeRest(uint32_t limit);
@@ -171,6 +176,7 @@ private:
     bool _restOurs;                             ///< The table in the drive is ours
     NVMe::RestDoubt _restDoubt;                 ///< Only for beat()
     bool _restGivenUp;
+    NVMe::PowerChange _change;                  ///< With the lock
 };
 
 /// Looks once at each FAT partition and stays nowhere. The one with the Pi's firmware, on the drive of our own driver, gets a mark by which macOS does not mount it by itself: since the

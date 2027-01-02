@@ -24,7 +24,8 @@ For a drive you also need [BroadcomBCM2712NVMe](BroadcomBCM2712NVMe.md). **Never
 | A window over the kernel's memory is refused | Experimental: check `ranges` yourself, too |
 | MSI and MSI-X | Not supported. Devices use the lines INTA to INTD |
 | Devices other than NVMe drives, PCIe switches | Not supported yet |
-| Plugging in and out while macOS runs, sleep of the system | Not supported yet |
+| Sleep of the system: the link's errors are not counted in it | Works, with a kernel that sleeps |
+| Plugging in and out while macOS runs | Not supported yet |
 
 ## What you need
 
@@ -57,7 +58,7 @@ It is `DeviceTree/pcie1.dtsi`. The tree in [DeviceTrees](https://github.com/pita
 
 At generation 3 a Samsung 990 PRO reads about 930 MB/s in order, at generation 2 about 470. The default is 2, because generation 3 can disturb Wi-Fi so much that the Pi does not join a network. Linux has the same on such a board, so it is the hardware and not this driver. Which boards are affected is not known: a board with a C1 chip can be, and one with a D0 chip need not be. On an affected board generation 2 disturbs the 2.4 GHz band, too. Generation 1 can help, but in macOS it is no full cure.
 
-Once a second the driver counts the errors that the link corrects by itself. Above generation 2, errors in 6 of the last 60 looks bring it back to 2 until the next start, without a reset of the drive. If the link breaks down altogether, the drive is lost until the next start.
+Once a second the driver counts the errors that the link corrects by itself. Above generation 2, errors in 6 of the last 60 looks bring it back to 2 until the next start, without a reset of the drive. While the computer sleeps nobody looks: from before the first driver goes to sleep until the last one is awake, since the drive must not be asked anything right after it is put to sleep or woken. The count of the last looks begins anew after it. If the link breaks down altogether, the drive is lost until the next start.
 
 ## How it works
 
@@ -71,6 +72,7 @@ From there on all is Apple's: IOPCIFamily finds the devices and gives them addre
 | `Controller.hpp` | The controller's registers: set-up, link, windows. No kernel dependencies |
 | `ConfigSpace.hpp` | Where a device's registers are, and its interrupt line. No kernel dependencies |
 | `Link.hpp` | The link in use: its errors and its speed. No kernel dependencies |
+| `Pause.hpp` | That nobody looks at the link while the computer sleeps. No kernel dependencies |
 | `IOPCIHostBridge.hpp` | The declaration of Apple's class |
 
 ## What to look at

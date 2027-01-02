@@ -192,4 +192,59 @@ struct Table {
     XCTAssertTrue(d.look(true, false, false));
 }
 
+/// To be made ready anew may take a drive seconds, and that says nothing about its rest. But what was seen before the sleep is not forgotten, and nothing is sent to the drive in it
+- (void)testASleepOfTheComputerIsNoDoubt
+{
+    NVMe::RestDoubt d = { };
+    XCTAssertFalse(d.look(true, true, false, true));
+    XCTAssertFalse(d.look(true, false, false, true));
+    XCTAssertFalse(d.look(true, false, false));
+    XCTAssertFalse(d.look(true, true, false));
+    XCTAssertFalse(d.look(true, false, false, true));
+    XCTAssertTrue(d.look(true, false, false));
+}
+
+/// The driver's steps, with a drive that forgets its table in a sleep as the standard has it, and with one that keeps it
+- (void)testTheMakersTableOverManySleeps
+{
+    for (const bool keeps : { false, true }) {
+        constexpr uint64_t kMakers = 7, kOurs = 9;
+        uint64_t inDrive = kMakers, makers = 0;
+        bool knows = false, isOurs = false, wantsOurs = true;
+        unsigned asked = 0, sent = 0;
+        const auto set = [&](bool isReset) {
+            if (NVMe::asksForMakers(isReset, knows)) {
+                makers = inDrive;
+                knows = true;
+                isOurs = false;
+                asked++;
+            }
+            if (NVMe::writesTable(wantsOurs, isOurs)) {
+                inDrive = wantsOurs ? kOurs : makers;
+                sent++;
+            }
+            isOurs = wantsOurs;
+        };
+        const auto sleep = [&] { inDrive = keeps ? inDrive : kMakers; };
+        set(true);
+        for (int i = 0; i < 10; i++) {
+            sleep();
+            set(true);
+            XCTAssertEqual(makers, kMakers, @"%d", keeps);
+            XCTAssertEqual(inDrive, kOurs, @"%d", keeps);
+        }
+        XCTAssertEqual(asked, 1u);
+        wantsOurs = false;                                              // while it sleeps, or just before
+        sleep();
+        set(true);
+        XCTAssertEqual(inDrive, kMakers, @"%d", keeps);
+        const unsigned before = sent;
+        set(false);
+        sleep();
+        set(true);
+        XCTAssertEqual(sent, before);                                   // it is there already
+        XCTAssertEqual(inDrive, kMakers, @"%d", keeps);
+    }
+}
+
 @end

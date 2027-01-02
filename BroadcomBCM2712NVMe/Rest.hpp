@@ -90,13 +90,20 @@ inline uint32_t restTable(const PowerStates &all, uint32_t limit, uint64_t *tabl
     return entries;
 }
 
-/// Asked at each beat. True once: when commands were under way for over a second with our table, and none is any more. A standstill of the whole machine is not the drive's doing.
+/// Whether the drive is asked for its maker's table. After a sleep it may still have ours, which must not pass for its maker's
+constexpr bool asksForMakers(bool isReset, bool knows) { return isReset && !knows; }
+
+/// Whether a table is sent to the drive: ours, or the maker's where ours was. After a sleep `was` still says what was so before it, and the drive may have forgotten it or not: it is right either way
+constexpr bool writesTable(bool ours, bool was) { return ours || was; }
+
+/// Asked at each beat. True once: when commands were under way for over a second with our table, and none is any more. A standstill of the whole machine is not the drive's doing. Nor is `changes`, a sleep of the computer: to be
+/// made ready anew may take a drive seconds. What was seen before it stays.
 struct RestDoubt {
     bool doubts;
 
-    bool look(bool ours, bool late, bool stood)
+    bool look(bool ours, bool late, bool stood, bool changes = false)
     {
-        if (!ours) {                                    // also for a moment within a reset, which a slow command can bring on: so what was seen stays
+        if (!ours || changes) {                         // also for a moment within a reset, which a slow command can bring on: so what was seen stays
             return false;
         }
         if (late) {

@@ -33,6 +33,7 @@
 #include "Controller.hpp"
 #include "IOPCIHostBridge.hpp"
 #include "Link.hpp"
+#include "Pause.hpp"
 
 class BroadcomBCM2712PCIe : public IOPCIHostBridge {
     OSDeclareDefaultStructors(BroadcomBCM2712PCIe)
@@ -106,6 +107,7 @@ private:
     void startWatching();
     void watch(IOTimerEventSource *timer);
     void watchLink();
+    static IOReturn hearOfSleep(void *target, void *, UInt32 type, IOService *, void *argument, vm_size_t size);
     void publishLink();
     IOReturn changeSpeed(uint32_t speed);
 
@@ -115,6 +117,8 @@ private:
     UInt32 _buses;                      ///< In the block; 0 for the BCM2712's own controller
     IOWorkLoop *_watchLoop;
     IOTimerEventSource *_watchTimer;
+    PCIe::Pause _pause;                 ///< While the computer sleeps
+    IONotifier *_sleepNotice;
     PCIe::Watched _seen;                ///< What watch() saw last
     bool _hasSeen;
     PCIe::Link<Ports> _link;

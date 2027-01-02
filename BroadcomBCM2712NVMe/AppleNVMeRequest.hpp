@@ -24,6 +24,7 @@ public:
     IOReturn GenerateIOVMSegments(unsigned long long offset, unsigned long long length);
 
     static constexpr uintptr_t kOwner = 0xa0;           ///< ProcessSyncNVMeRequest() retains it for so long
+    static constexpr uintptr_t kResult = 0xa8;          ///< 32 bits, an IOReturn: how it has ended. It is there before ClearPendingRequest(), also when Apple's driver ends it by itself
     static constexpr uintptr_t kAnswer = 0xac;          ///< The first 32 bits of the drive's answer
     static constexpr uintptr_t kQueue = 0xb6;           ///< 16 bits; 0 is the administrator's, as each BuildCommand...() for him says
     static constexpr uintptr_t kMemory = 0xc0;

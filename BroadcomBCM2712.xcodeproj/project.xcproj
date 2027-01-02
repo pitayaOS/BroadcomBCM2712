@@ -935,7 +935,7 @@
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
         "MODULE_NAME": "io.xcr.BroadcomBCM2712NVMe",
-        "MODULE_VERSION": "1.0.0d16",
+        "MODULE_VERSION": "1.0.0d18",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",
@@ -1009,7 +1009,7 @@
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
         "MODULE_NAME": "io.xcr.BroadcomBCM2712PCIe",
-        "MODULE_VERSION": "1.0.0d8",
+        "MODULE_VERSION": "1.0.0d11",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",

@@ -48,10 +48,15 @@ LOOKS = (
     (CONTROLLER, "__ZN16IONVMeController15CheckForTimeoutEP18IOTimerEventSource", r"ldr x0, \[x19, #P(kRequestTimer)\]\n(?:.*\n){0,2}bl .*<__ZN21AppleNVMeRequestTimer18EnableRequestTimerEb", 1),
     (CONTROLLER, "__ZN16IONVMeController22HandleInterruptRequestEP22IOInterruptEventSourcei", r"ldr x1, \[x19, #P(kCompletionQueues)\]\nmov x0, x19\nbl .*22ProcessCompletionQueue", 1),
     (CONTROLLER, "__ZN16IONVMeController22HandleInterruptRequestEP22IOInterruptEventSourcei", r"ldr x8, \[x19, #P(kCompletionQueues)\]\nadd x1, x8, #0x30\nmov x0, x19\nbl .*22ProcessCompletionQueue", 1),
+    # The thread for sleep and wake begins where the vtable says, so at our ThreadEntry(). 0x3ea4 is the sign of that method there
+    (CONTROLLER, "__ZN16IONVMeController17AllocateResourcesEv", r"add x16, x16, x17\nldr x8, \[x16\]\nmov x17, x16\nmov x16, x8\nmovk x17, #0x3ea4, lsl #48$", 1),
     # A command: how it is sent, and what is read of it
     (REQUEST, "__ZN16IONVMeController22ProcessSyncNVMeRequestEP16AppleNVMeRequest", r"ldr x0, \[x1, #P(kOwner)\]$", 1),
     (REQUEST, "__ZN16IONVMeController22ProcessCompletionQueueEP24AppleNVMeCompletionQueue", r"ldp w8, w9, \[x28\]\nstr w8, \[x27, #P(kAnswer)\]$", 1),
     (REQUEST, "__ZN16IONVMeController12SetNumQueuesEtt", r"ldr w8, \[x20, #P(kAnswer)\]$", 1),
+    (REQUEST, "__ZN16IONVMeController22ProcessCompletionQueueEP24AppleNVMeCompletionQueue", r"str wzr, \[x27, #P(kResult)\]$", 1),
+    (REQUEST, "__ZN16IONVMeController16AbortAllRequestsEi", r"str w20, \[x22, #P(kResult)\]$", 1),
+    (REQUEST, "__ZN16IONVMeController22ProcessSyncNVMeRequestEP16AppleNVMeRequest", r"ldr w21, \[x19, #P(kResult)\]$", 1),
     (REQUEST, "__ZN16IONVMeController20IssueIdentifyCommandEP18IOMemoryDescriptorjb", r"str x21, \[x20, #P(kMemory)\]$", 1),
     (REQUEST, "__ZN16IONVMeController18RingSQTailDoorbellEP24AppleNVMeSubmissionQueueP16AppleNVMeRequest", r"ldrh w\d+, \[x2, #P(kQueue)\]$", 1),
     (REQUEST, "__ZN16IONVMeController10SetSQEntryEP16AppleNVMeRequestttPh", r"add x8, x1, #P(kWord0)\nldp q0, q1, \[x8\]\nldp q2, q3, \[x8, #0x20\]$", 1),

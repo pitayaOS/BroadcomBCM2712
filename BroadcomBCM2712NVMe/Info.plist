@@ -85,6 +85,8 @@
 		<string>2.7</string>
 		<key>com.apple.iokit.IOStorageFamily</key>
 		<string>2.1</string>
+		<key>com.apple.kpi.bsd</key>
+		<string>20.0</string>
 		<key>com.apple.kpi.iokit</key>
 		<string>20.0</string>
 		<key>com.apple.kpi.libkern</key>
