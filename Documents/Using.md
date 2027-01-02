@@ -59,7 +59,7 @@ What a driver wants from the kernel beyond Apple's own is on its page. The kexts
 
 With a macOS that runs go one step at a time. For each, make `macos.img` anew, copy it to the partition `FIRMWARE`, and start:
 
-1. `BroadcomBCM2712Mailbox`, which only reads.
+1. `BroadcomBCM2712Mailbox`, which by itself only reads.
 2. `BroadcomBCM2712Clocks`. Have a working fan or cooler first: the full clocks are on by themselves. The Pi's fan turns only with `RP1` and `RP1Fan`.
 3. `BroadcomBCM2712GPIO`, then `BroadcomBCM2712UART`. planckBoot puts the right `pin-layout` into the tree of DeviceTrees; in a tree of your own write `c0` or `d0`.
 4. `BroadcomBCM2712Display`. It needs no boot argument. Keep a way to go back to the collection before without a screen. Then `BroadcomBCM2712Sound`. For a D0 chip macOS's tree has to have [`sound`](BroadcomBCM2712Sound.md#the-node) and, only with planckBoot, [`vram`](BroadcomBCM2712Display.md#the-nodes).
@@ -115,7 +115,7 @@ Each line begins with the kext's name. These boot arguments are for looking for 
 - **The kexts run in the kernel, with all its rights.** An error in one can hang or panic macOS, or damage data.
 - **They are signed ad hoc, not with an Apple developer's certificate.** `Tools/collection.sh` makes the collection with `kmutil`'s checks of kexts and their approval switched off (`-z`). So it does not check who made a kext: put in only those that you have built yourself or trust.
 - **A Pi that runs these drivers has less protection than a Mac.** planckBoot switches off macOS's check of program signatures, unless its `pack.py` is given a list of trusted programs (`--trust-cache`), and there is no secure boot. The trees in DeviceTrees switch System Integrity Protection off. See the pages of [planckBoot](https://github.com/pitayaOS/planckBoot/blob/main/Using.md#security) and [DeviceTrees](https://github.com/pitayaOS/DeviceTrees#security).
-- `BroadcomBCM2712Mailbox` lets any program of any user read the board's state, but not one in the App Sandbox. It asks for no serial number and no MAC address, and changes nothing. The bootloader's settings can hold such things: of them it gives out only harmless keys with a number as they are, and `hidden` in place of the rest, see [Mailbox](BroadcomBCM2712Mailbox.md#the-bootloaders-settings). The whole text of them goes to root alone: do not pass on what a program that runs as root shows of it.
+- `BroadcomBCM2712Mailbox` lets any program of any user read the board's state, but not one in the App Sandbox. It asks for no serial number and no MAC address. The only thing that it can change is the flag that the next start reads `tryboot.txt`, and that for root alone. The bootloader's settings can hold such things: of them it gives out only harmless keys with a number as they are, and `hidden` in place of the rest, see [Mailbox](BroadcomBCM2712Mailbox.md#the-bootloaders-settings). The whole text of them goes to root alone: do not pass on what a program that runs as root shows of it.
 - `BroadcomBCM2712Display` puts the monitor's serial number into the I/O Registry, as Apple's drivers do. Look before you pass on the output of `ioreg`.
 - `BroadcomBCM2712HEVC` lets every program reach more of the kernel than without it: [what it does to security](BroadcomBCM2712HEVC.md#what-it-does-to-security).
 

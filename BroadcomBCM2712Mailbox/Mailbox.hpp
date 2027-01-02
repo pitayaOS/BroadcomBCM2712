@@ -9,8 +9,10 @@
 //
 //  A question is a property message with one tag, 0x00030080: a result code and a text of at most 227 characters, there and back (vcgencmd's source, BSD). The platform
 //  expert sends one message at a time and waits up to half a second for the answer. If an earlier question is still without one, it first waits as long for that, so a call can take a second,
-//  and holds everybody else's messages up meanwhile. So only the texts below are ever sent, one at a time, not again while the last answer is fresh, and with a rest after each that is
+//  and holds everybody else's messages up meanwhile. So only the texts below and the flag for one start are ever sent, one at a time, not again while the last answer is fresh, and with a rest after each that is
 //  three times as long as it took. Callers wait in a queue: first come, first served, and not for longer than kLongestCall. The kernel's locks promise neither, so the only one here is held for moments, never while somebody waits.
+//
+//  The flag for one start ("tryboot") has two messages of its own, one word there and back: 0x00030064 reads the flags, 0x00038064 sets them. The second is the only one here that changes anything.
 //
 
 #ifndef Mailbox_hpp
@@ -25,6 +27,10 @@
 namespace Mailbox {
 
 constexpr uint32_t kTextTag = 0x00030080, kRevisionTag = 0x00010002;
+constexpr uint32_t kFlagsTag = 0x00030064, kSetFlagsTag = 0x00038064;
+constexpr uint32_t kTryboot = 1 << 0;                           ///< Of the flags. All others are not ours
+/// Put into the question for the flags. The platform expert looks at bit 31 of the message's code and of the length, but does not say how long the answer is: if this comes back, the firmware has given no value
+constexpr uint32_t kNoFlags = 0xa5a5a5a5;
 constexpr uint32_t kWords = 58;                                 ///< What the platform expert takes in one message
 constexpr uint32_t kTextRoom = 4 * (kWords - 1);                ///< After the result code; with the zero at the end
 static_assert(filteredLimit(kTextRoom) <= kMailboxTextLimit);   // the filter makes texts longer, but never too long for an app's buffer
@@ -38,7 +44,7 @@ constexpr uint32_t kTimeClasses = 5;
 constexpr uint32_t timeClass(uint64_t microseconds) { return microseconds < 1'000 ? 0 : microseconds < 5'000 ? 1 : microseconds < 10'000 ? 2 : microseconds < 30'000 ? 3 : 4; }
 constexpr uint64_t kLongestWait = 150'000;                      ///< After a question without an answer: only so much of the rest is waited for
 
-enum class Outcome { good, badArgument, noSpace, unsupported, timeout, notPrivileged };
+enum class Outcome { good, badArgument, noSpace, unsupported, timeout, notPrivileged, notPermitted, ioError };
 
 /// By number, as in MailboxCalls.h. All of them only read.
 constexpr const char *kTexts[] = {
@@ -113,6 +119,45 @@ public:
         return Outcome::good;
     }
 
+    /// The firmware's flag for one start, for root alone: 0 takes it away, 1 sets it, 2 only reads. `flags` are the firmware's own after that, all of them. Reading, writing and reading back are done in one turn, so that nobody's
+    /// question comes between. Nothing is kept. After `timeout` nobody knows whether it was done
+    Outcome tryboot(uint64_t wanted, uint32_t &flags)
+    {
+        if (!firmware.callerIsRoot()) {
+            return Outcome::notPrivileged;
+        }
+        if (wanted > 2) {
+            return Outcome::badArgument;
+        }
+        const uint64_t until = firmware.microseconds() + kLongestCall;
+        Turn turn;
+        turn.keeps = true;
+        uint32_t now = 0;
+        Outcome outcome = askFlags(until, turn, now);
+        if (outcome == Outcome::good && wanted != 2) {
+            if ((now & ~kTryboot) != 0) {
+                outcome = Outcome::notPermitted;
+            } else if (now != wanted) {
+                uint32_t words[1] = { static_cast<uint32_t>(wanted) };
+                uint64_t put = 0;
+                outcome = ask(until, turn, false, kSetFlagsTag, words, 1, put);
+                if (outcome == Outcome::good) {
+                    outcome = askFlags(until, turn, now);       // what the firmware says to the writing is not looked at
+                }
+                if (outcome == Outcome::good && now != wanted) {
+                    outcome = Outcome::ioError;
+                }
+            }
+        }
+        _lock.lock();
+        leave(turn);
+        _lock.unlock();
+        if (outcome == Outcome::good) {
+            flags = now;
+        }
+        return outcome;
+    }
+
     /// The board's revision code; 0 if the firmware does not say. It never changes, so it is asked for until it is known, but not all the time.
     uint32_t boardRevision()
     {
@@ -169,6 +214,7 @@ private:
     struct Turn {
         Turn *next = nullptr;
         bool inLine = false;
+        bool keeps = false;                                     ///< From one question to the next: its owner leaves the line itself
     };
 
     typename Firmware::Lock _lock;                              ///< For all that follows. Held for moments only
@@ -298,12 +344,31 @@ private:
             const uint64_t rest = kRestTimes * (ended - put);
             _restUntil = ended + (_silent ? kMailboxSilentFor * 1000ull : rest < kShortestRest ? kShortestRest : rest > kLongestRest ? kLongestRest : rest);
         }
+        if (turn.keeps) {
+            _lock.unlock();
+            return outcome;
+        }
         leave(turn);
         if (again && outcome != Outcome::timeout) {
             join(turn, true);
         }
         _lock.unlock();
         return outcome;
+    }
+
+    Outcome askFlags(uint64_t until, Turn &turn, uint32_t &flags)
+    {
+        uint32_t words[1] = { kNoFlags };
+        uint64_t put = 0;
+        const Outcome outcome = ask(until, turn, false, kFlagsTag, words, 1, put);
+        if (outcome != Outcome::good) {
+            return outcome;
+        }
+        if (words[0] == kNoFlags) {
+            return Outcome::unsupported;
+        }
+        flags = words[0];
+        return Outcome::good;
     }
 
     /// Only `good` has a text

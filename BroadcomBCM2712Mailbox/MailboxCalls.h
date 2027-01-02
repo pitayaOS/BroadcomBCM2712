@@ -9,7 +9,8 @@
 //  app's project together with its version.
 //
 //  IOServiceOpen(service of class kMailboxService, mach_task_self(), 0, &connection), then IOConnectCallMethod() with the selectors below. Any
-//  user may, but not an app in the App Sandbox: macOS's profile for those lists what they may open. Nothing here changes anything on the board. No request
+//  user may, but not an app in the App Sandbox: macOS's profile for those lists what they may open. One call changes something on the board, kMailboxTryboot, and for root alone: the firmware's
+//  flag that the next start reads tryboot.txt in place of config.txt. IF THAT CALL GIVES kIOReturnTimeout IT IS NOT KNOWN whether the flag is set: the firmware may still do it. Everything else only reads. No request
 //  asks for a serial number. The bootloader's settings can hold one, and MAC and IP addresses: so of them, and of its version, the driver hands on only
 //  what it knows to be harmless, and has "hidden" in place of the rest (below, "What is hidden"). All other answers are the firmware's own words.
 //  Root alone gets those two as the firmware gives them, with kMailboxReadOpen. WHOEVER READS THEM THAT WAY MUST NOT PRINT THEM INTO A LOG, nor put them into a report, an error's
@@ -24,6 +25,8 @@
 //  kIOReturnBadArgument for the request and kIOReturnUnsupported for the selector. The count is the surer sign: kIOReturnUnsupported has other reasons, too.
 //  The count does not tell of kMailboxReadOpen. To find that out call it with the right counts and kMailboxTemperature, for which nothing is asked of the firmware: a driver that has it gives
 //  kIOReturnNotPrivileged, or kIOReturnBadArgument to root; one that has not gives kIOReturnUnsupported. A driver without it has the plain word "hidden" for comments and for empty lines, too.
+//  Nor does the count tell of kMailboxTryboot. Call it with the right counts and the value 3, which is none, so nothing is asked of the firmware: a driver that has it gives kIOReturnNotPrivileged, or
+//  kIOReturnBadArgument to root; one that has not gives kIOReturnUnsupported.
 //
 
 #ifndef MailboxCalls_h
@@ -59,6 +62,14 @@ enum {
     // on a connection that it has opened as root. Whoever is not root gets kIOReturnNotPrivileged, whatever the request, and the firmware is not asked.
     // This text is not kept: each call asks the firmware anew, and waits for its turn like any other. The age is that of this answer. Nothing of it can come out with another call
     kMailboxReadOpen = 4,
+    // For root alone, looked at with every call as with kMailboxReadOpen: whoever is not root gets kIOReturnNotPrivileged, whatever the value, and the firmware is not asked. The firmware's flag for ONE start: with it the
+    // next start reads tryboot.txt in place of config.txt, and the firmware clears it before it starts anything.
+    // In: 1 scalar, 0: take the flag away, 1: set it, 2: only read; anything else gives kIOReturnBadArgument. Out: 1 scalar, all the flags as the firmware gives them after that, read back and never what was
+    // asked for. The flag is bit 0. If any other bit is on, 0 and 1 write nothing and give kIOReturnNotPermitted; 2 gives all bits. If the flag already is as wanted, nothing is written.
+    // With an error there is no scalar. kIOReturnTimeout means NOT KNOWN: the firmware may have done it, or may still do it. Ask with 2 after kMailboxSilentFor. kIOReturnUnsupported: the firmware, or the kernel on the
+    // way to it, does not take the question or gives no value; that never means 0. kIOReturnIOError: the flags are not what was written. After these two, too, only a call with 2 that succeeds says how they are.
+    // Nothing of it is kept: each call asks anew, up to three questions, with the rests between them, and nobody else's question comes between. The driver never does any of this by itself
+    kMailboxTryboot = 5,
     kMailboxSelectors
 };
 
@@ -143,9 +154,11 @@ enum { kMailboxFreshFor = 500, kMailboxPowerChipFreshFor = 1000, kMailboxSilentF
 // Errors: kIOReturnBadArgument     no such request, or wrong counts and sizes
 //         kIOReturnNoSpace         the buffer is too small; nothing is copied
 //         kIOReturnUnsupported     no such selector, a driver that is just ending (at open), another type than 0 at open, a firmware that answers no texts, or with
-//                                  kMailboxRead an answer that is perhaps cut
-//         kIOReturnNotPrivileged   kMailboxReadOpen, and the caller is not root
-//         kIOReturnTimeout         no answer, or none now: ask again later
+//                                  kMailboxRead an answer that is perhaps cut; with kMailboxTryboot a flag that the firmware or the kernel does not know
+//         kIOReturnNotPrivileged   kMailboxReadOpen or kMailboxTryboot, and the caller is not root
+//         kIOReturnTimeout         no answer, or none now: ask again later. With kMailboxTryboot: not known whether it was done
+//         kIOReturnNotPermitted    kMailboxTryboot: another flag than bit 0 is on, so nothing was written
+//         kIOReturnIOError         kMailboxTryboot: the flags that were read back are not what was written
 //         kIOReturnNotReady, or an error of Mach's (MACH_SEND_INVALID_DEST)    the driver has ended: close, and open it anew if it comes back
 // With an error there is no text, never an old or made-up one.
 

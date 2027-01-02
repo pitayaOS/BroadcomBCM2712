@@ -68,6 +68,10 @@ struct Firmware {
     bool ends = false;                                          ///< An answer that is too long has a zero at its end, too, in the place of its 228th character
     std::atomic<bool> varies { false };                         ///< The settings are others each time
     std::vector<std::string> wrong;                             ///< What a firmware must never see
+    struct FlagsAsked { uint32_t tag, word; int number; std::thread::id by; };
+    uint32_t flags = 0;                                         ///< With the one for one start in bit 0
+    std::vector<FlagsAsked> flagsAsked;                         ///< The questions about them; `number` counts all questions
+    std::function<Outcome(uint32_t tag, uint32_t &word)> plays; ///< In place of the usual answer to them. What it leaves in `word` comes back
     static thread_local bool isRoot;                            ///< Whether the program whose thread this is has the rights of root, now
     std::mutex wiping;                                          ///< For what follows
     std::map<void *, size_t> notWiped;                          ///< Where a text of the firmware's still is, and how many bytes
@@ -225,6 +229,15 @@ struct Firmware {
             words[0] = 0xd04171;
             return Outcome::good;
         }
+        if (tag == 0x00030064 || tag == 0x00038064) {
+            if (count != 1) { wrong.push_back("count for the flags"); }
+            flagsAsked.push_back({ tag, words[0], questions, std::this_thread::get_id() });
+            if (tag == 0x00038064 && words[0] > 1) { wrong.push_back("flags that are not ours"); }
+            if (plays) { return plays(tag, words[0]); }
+            flags = tag == 0x00038064 ? words[0] : flags;
+            words[0] = flags;
+            return Outcome::good;
+        }
         if (tag != 0x00030080 || count != 58 || words[0] != 0) {
             wrong.push_back("tag, count or first word");
             return Outcome::unsupported;
@@ -302,6 +315,28 @@ struct Machine {
         }
         a.text.assign(buffer.data(), used);
         return a;
+    }
+    struct Flags {
+        Outcome outcome;
+        uint32_t flags = 0x77777777;                            ///< That is, nothing was given
+    };
+    /// The call for one start, by a program of root's
+    Flags tryboot(uint64_t wanted, bool isRoot = true)
+    {
+        Flags f;
+        Firmware::isRoot = isRoot;
+        f.outcome = answers->tryboot(wanted, f.flags);
+        Firmware::isRoot = false;
+        XCTAssertTrue(f.outcome == Outcome::good || f.flags == 0x77777777);      // an error leaves no trace
+        return f;
+    }
+    /// The questions about the flags since the last time: "r" for reading and "0" or "1" for what was written
+    std::string flagsAsked()
+    {
+        std::string all;
+        for (const auto &one : firmware.flagsAsked) { all += one.tag == 0x00030064 ? "r" : std::to_string(one.word); }
+        firmware.flagsAsked.clear();
+        return all;
     }
     void wait(uint64_t milliseconds) { firmware.moves(milliseconds); }
 };
@@ -1416,6 +1451,313 @@ std::string table(const std::set<std::string> &without = {})
     two.join();
     XCTAssertEqual(open.outcome, Outcome::timeout);
     XCTAssertLessThanOrEqual(took, 5000u);
+}
+
+/// What is asked of the firmware for each of the three, and the flags that come back
+- (void)testTheFlagForOneStart
+{
+    XCTAssertTrue(kMailboxTryboot == 5 && kMailboxReadOpen == 4 && kMailboxVersion == 1);
+    const struct { uint32_t before; uint64_t wanted; const char *asked; uint32_t after; } all[] = {
+        { 0, 2, "r", 0 }, { 1, 2, "r", 1 }, { 0, 0, "r", 0 }, { 1, 1, "r", 1 }, { 0, 1, "r1r", 1 }, { 1, 0, "r0r", 0 },
+    };
+    for (const auto &one : all) {
+        Machine m;
+        m.firmware.flags = one.before;
+        const auto f = m.tryboot(one.wanted);
+        XCTAssertTrue(f.outcome == Outcome::good && f.flags == one.after, @"%u, %llu: %u", one.before, one.wanted, f.flags);
+        XCTAssertEqual(m.firmware.flags, one.after);
+        const std::string asked = m.flagsAsked();
+        XCTAssertTrue(asked == one.asked, @"%u, %llu: %s", one.before, one.wanted, asked.c_str());
+        XCTAssertTrue(m.firmware.wrong.empty() && m.firmware.asked.empty());
+    }
+    Machine m;                                                  // each call asks anew: what somebody else has done to the flag is seen at once
+    for (const uint32_t there : { 1u, 0u, 1u, 1u, 0u }) {
+        m.firmware.flags = there;
+        XCTAssertEqual(m.tryboot(2).flags, there);
+        XCTAssertTrue(m.flagsAsked() == "r");
+    }
+    m.firmware.flags = 1;
+    XCTAssertEqual(m.tryboot(0).flags, 0u);
+    m.firmware.flags = 1;
+    XCTAssertEqual(m.tryboot(0).flags, 0u);
+    XCTAssertTrue(m.flagsAsked() == "r0rr0r");
+}
+
+/// Nothing but the call itself asks about the flag: not a start, not the other calls, not the end
+- (void)testNobodyElseTouchesTheFlag
+{
+    for (const uint32_t there : { 0u, 1u }) {
+        Machine m;
+        m.firmware.flags = there;
+        m.whole(19);                                            // as the driver's start
+        m.answers->boardRevision();
+        for (uint64_t request = 0; request < kMailboxRequests; request++) {
+            m.asRoot(request);
+            m.whole(request);
+        }
+        m.wait(60'000);
+        XCTAssertTrue(m.firmware.flagsAsked.empty() && m.firmware.flags == there);
+        XCTAssertEqual(m.tryboot(1).outcome, Outcome::good);
+        m.flagsAsked();
+        m.wait(60'000);
+        for (uint64_t request = 0; request < kMailboxRequests; request++) { m.whole(request); }
+        XCTAssertTrue(m.firmware.flagsAsked.empty() && m.firmware.flags == 1);
+    }
+}
+
+- (void)testTheFlagIsForRootAlone
+{
+    Machine m;
+    for (int i = 0; i < 3; i++) {                               // also right after a call of root's
+        for (const uint64_t wanted : { 0ull, 1ull, 2ull, 3ull, 1ull << 32, ~0ull }) {
+            XCTAssertEqual(m.tryboot(wanted, false).outcome, Outcome::notPrivileged);
+        }
+        XCTAssertEqual(m.firmware.questions.load(), i);
+        XCTAssertEqual(m.tryboot(2).outcome, Outcome::good);
+    }
+    m.firmware.plays = [](uint32_t, uint32_t &) { return Outcome::timeout; };
+    XCTAssertEqual(m.tryboot(2).outcome, Outcome::timeout);
+    XCTAssertEqual(m.tryboot(1, false).outcome, Outcome::notPrivileged);       // the refusal tells nothing of the firmware
+    XCTAssertEqual(m.firmware.flags, 0u);
+}
+
+- (void)testTheFlagHasThreeValues
+{
+    Machine m;
+    for (const uint64_t wanted : { 3ull, 4ull, 0x80000000ull, 0xffffffffull, 1ull << 32, (1ull << 32) + 1, (1ull << 32) + 2, 1ull << 63, ~0ull }) {
+        XCTAssertEqual(m.tryboot(wanted).outcome, Outcome::badArgument, @"%llu", wanted);
+    }
+    XCTAssertEqual(m.firmware.questions.load(), 0);
+}
+
+/// With any flag that is not ours nothing is written, whether ours is on or not; and whoever only reads sees all of them
+- (void)testFlagsThatAreNotOurs
+{
+    for (int bit = 1; bit < 32; bit++) {
+        for (const uint32_t ours : { 0u, 1u }) {
+            Machine m;
+            const uint32_t there = m.firmware.flags = 1u << bit | ours;
+            for (const uint64_t wanted : { 0u, 1u }) {
+                XCTAssertEqual(m.tryboot(wanted).outcome, Outcome::notPermitted, @"%x", there);
+            }
+            const auto f = m.tryboot(2);
+            XCTAssertTrue(f.outcome == Outcome::good && f.flags == there, @"%x", f.flags);
+            XCTAssertTrue(m.flagsAsked() == "rrr" && m.firmware.flags == there);
+        }
+    }
+    Machine all;
+    all.firmware.flags = ~0u;
+    XCTAssertEqual(all.tryboot(2).flags, ~0u);
+    XCTAssertEqual(all.tryboot(0).outcome, Outcome::notPermitted);
+}
+
+/// The platform expert's word for an answer without bit 31, and an answer without a value: never "0", at whichever of the questions
+- (void)testAnAnswerThatIsNoneForTheFlag
+{
+    for (const bool isEmpty : { false, true }) {                // empty: bit 31 is there, but the word is what was sent
+        for (const uint32_t before : { 0u, 1u }) {
+            for (int at = 0; at < 3; at++) {
+                Machine m;
+                Firmware &f = m.firmware;
+                f.flags = before;
+                int question = 0;
+                f.plays = [&, at](uint32_t tag, uint32_t &word) {
+                    if (question++ == at) {
+                        if (!isEmpty) { word = 0; return Outcome::unsupported; }     // whatever is there: it is no answer
+                        if (tag == 0x00038064) { f.flags = word; }
+                        return Outcome::good;
+                    }
+                    f.flags = tag == 0x00038064 ? word : f.flags;
+                    word = f.flags;
+                    return Outcome::good;
+                };
+                const auto given = m.tryboot(1 - before);
+                const std::string asked = m.flagsAsked(), whole = before ? "r0r" : "r1r";
+                if (isEmpty && at == 1) {                       // to the writing the word is as if it had been answered; what counts is what is read back
+                    XCTAssertTrue(given.outcome == Outcome::good && given.flags == 1 - before && asked == whole);
+                } else {
+                    XCTAssertEqual(given.outcome, Outcome::unsupported, @"%d, %d", isEmpty, at);
+                    XCTAssertTrue(asked == whole.substr(0, static_cast<size_t>(at) + 1), @"%s", asked.c_str());
+                }
+                question = at;
+                if (at != 1) { XCTAssertEqual(m.tryboot(2).outcome, Outcome::unsupported); }
+                question = 3;
+                XCTAssertTrue(m.tryboot(2).flags == f.flags);   // and a refusal is no silence: the next call asks at once
+            }
+        }
+    }
+}
+
+/// No answer, to each of the questions: an error, no more questions, and none for five seconds. The firmware may do it all the same, and later
+- (void)testNoAnswerIsNotKnown
+{
+    for (int at = 0; at < 3; at++) {
+        for (const bool doesIt : { false, true }) {
+            Machine m;
+            Firmware &f = m.firmware;
+            int question = 0;
+            f.plays = [&, at](uint32_t tag, uint32_t &word) {
+                const bool isSilent = question++ == at;
+                if (tag == 0x00038064 && (!isSilent || doesIt)) { f.flags = word; }
+                if (isSilent) { f.passes(500); return Outcome::timeout; }
+                word = f.flags;
+                return Outcome::good;
+            };
+            XCTAssertEqual(m.tryboot(1).outcome, Outcome::timeout);
+            XCTAssertTrue(m.flagsAsked() == std::string("r1r").substr(0, static_cast<size_t>(at) + 1));
+            const uint64_t since = f.now;
+            for (const uint64_t wanted : { 0u, 1u, 2u }) { XCTAssertEqual(m.tryboot(wanted).outcome, Outcome::timeout); }
+            XCTAssertEqual(m.read(0).outcome, Outcome::timeout);
+            m.wait(4849);
+            XCTAssertEqual(m.tryboot(2).outcome, Outcome::timeout);
+            XCTAssertTrue(m.firmware.flagsAsked.empty() && f.asked.empty());
+            m.wait(1);
+            const auto after = m.tryboot(2);
+            XCTAssertTrue(after.outcome == Outcome::good && after.flags == (at == 2 || (at == 1 && doesIt) ? 1u : 0u));
+            XCTAssertEqual(f.now - since, 5000u);
+        }
+    }
+    Machine texts;                                              // and the other way round
+    texts.firmware.fails["measure_temp"] = Outcome::timeout;
+    XCTAssertEqual(texts.read(0).outcome, Outcome::timeout);
+    XCTAssertEqual(texts.tryboot(1).outcome, Outcome::timeout);
+    XCTAssertTrue(texts.firmware.flagsAsked.empty());
+}
+
+/// What is read back decides, and not what the firmware says to the writing
+- (void)testWhatIsReadBack
+{
+    const struct { uint32_t before; uint64_t wanted; uint32_t says, has; Outcome outcome; } all[] = {
+        { 0, 1, 1, 0, Outcome::ioError }, { 1, 0, 0, 1, Outcome::ioError },     // says that it has done it, and has not
+        { 0, 1, 1, 3, Outcome::ioError }, { 1, 0, 0, 2, Outcome::ioError }, { 0, 1, 1, 0x80000001, Outcome::ioError },      // more has changed than that
+        { 0, 1, 0, 1, Outcome::good }, { 1, 0, 1, 0, Outcome::good }, { 0, 1, 0xffffffff, 1, Outcome::good },
+    };
+    for (const auto &one : all) {
+        Machine m;
+        m.firmware.flags = one.before;
+        m.firmware.plays = [&](uint32_t tag, uint32_t &word) {
+            const bool sets = tag == 0x00038064;
+            m.firmware.flags = sets ? one.has : m.firmware.flags;
+            word = sets ? one.says : m.firmware.flags;
+            return Outcome::good;
+        };
+        const auto f = m.tryboot(one.wanted);
+        XCTAssertEqual(f.outcome, one.outcome, @"%u, %llu, %x", one.before, one.wanted, one.has);
+        XCTAssertTrue(f.outcome != Outcome::good || f.flags == one.has);
+        XCTAssertTrue(m.flagsAsked() == (one.wanted ? "r1r" : "r0r"));         // once, and not again and again
+    }
+}
+
+/// The rests, the longest call and the order are those of the texts
+- (void)testTheFlagKeepsTheRests
+{
+    Machine m;
+    m.firmware.takes = 10;
+    uint64_t begin = m.firmware.now;
+    XCTAssertEqual(m.tryboot(1).flags, 1u);
+    XCTAssertEqual(m.firmware.now - begin, 10 + 30 + 10 + 30 + 10u);
+    XCTAssertEqual(m.read(0).outcome, Outcome::good);
+    XCTAssertEqual(m.firmware.now - begin, 90 + 30 + 10u);      // and whoever comes next has one before it, too
+    XCTAssertEqual(m.tryboot(2).flags, 1u);
+    XCTAssertEqual(m.firmware.now - begin, 130 + 30 + 10u);
+
+    const struct { uint64_t takes; const char *asked; Outcome outcome; uint32_t after; } slow[] = {
+        { 600, "r1r", Outcome::good, 1 }, { 625, "r1r", Outcome::good, 1 }, { 626, "r1", Outcome::timeout, 1 }, { 1000, "r1", Outcome::timeout, 1 }, { 1700, "r1", Outcome::timeout, 1 }, { 2000, "r1", Outcome::timeout, 1 },
+        { 2001, "r", Outcome::timeout, 0 },                     // nothing is written after the last moment for a question
+    };
+    for (const auto &one : slow) {
+        Machine s;
+        s.firmware.takes = one.takes;
+        begin = s.firmware.now;
+        XCTAssertEqual(s.tryboot(1).outcome, one.outcome, @"%llu ms", one.takes);
+        const std::string asked = s.flagsAsked();
+        XCTAssertTrue(asked == one.asked && s.firmware.flags == one.after, @"%llu ms: %s", one.takes, asked.c_str());
+        XCTAssertLessThanOrEqual(s.firmware.now - begin, 5000 + one.takes);
+        s.firmware.takes = 0;
+        XCTAssertEqual(s.tryboot(2).outcome, Outcome::good);    // that call has left the line, and it was no silence
+    }
+}
+
+/// The three questions are one turn: whoever else comes, for the flag or for a text, is heard before them or after them, in the order in which they came
+- (void)testTheFlagsQuestionsStayTogether
+{
+    Machine m;
+    m.firmware.takes = 10;
+    std::vector<std::string> order;
+    std::mutex ordering;
+    const auto done = [&](const char *who) { const std::lock_guard<std::mutex> held(ordering); order.push_back(who); };
+    Crew crew { m.firmware };
+    crew.add([&] { XCTAssertEqual(m.tryboot(1).flags, 1u); done("set"); });
+    crew.add([&] { m.firmware.passes(1); XCTAssertEqual(m.read(0).outcome, Outcome::good); done("text"); });
+    crew.add([&] { m.firmware.passes(2); XCTAssertEqual(m.tryboot(0).flags, 0u); done("clear"); });
+    crew.add([&] { m.firmware.passes(3); XCTAssertEqual(m.tryboot(2).flags, 0u); done("look"); });
+    crew.add([&] { m.firmware.passes(4); XCTAssertEqual(m.read(1).outcome, Outcome::good); done("another"); });
+    crew.join();
+    XCTAssertTrue(order == (std::vector<std::string> { "set", "text", "clear", "look", "another" }));
+    std::vector<int> numbers;
+    for (const auto &one : m.firmware.flagsAsked) { numbers.push_back(one.number); }
+    XCTAssertTrue(numbers == (std::vector<int> { 1, 2, 3, 5, 6, 7, 8 }));
+    XCTAssertTrue(m.flagsAsked() == "r1rr0rr");
+
+    Machine table;                                              // a table that is under way lets it go first after the channel that has the turn, with all three of its questions
+    table.firmware.takes = 10;
+    Crew two { table.firmware };
+    two.add([&] { XCTAssertTrue(table.read(18).text == ::table()); });
+    two.add([&] { table.firmware.passes(15); XCTAssertEqual(table.tryboot(1).flags, 1u); });
+    two.join();
+    XCTAssertTrue(table.firmware.flagsAsked.size() == 3 && table.firmware.flagsAsked[0].number == 3 && table.firmware.flagsAsked[2].number == 5);
+}
+
+/// Several that want different things at once, for a while, beside others: each gets what it wanted, as nobody comes between, and none is left waiting
+- (void)testManyWantTheFlag
+{
+    Machine m;
+    m.firmware.takes = 3;
+    std::atomic<int> wrong { 0 }, calls { 0 };
+    const uint64_t start = m.firmware.now;
+    Crew crew { m.firmware };
+    for (unsigned t = 0; t < 8; t++) {
+        crew.add([&, t] {
+            for (unsigned i = t; m.firmware.now < start + 20'000; i++) {
+                if (t < 5) {
+                    const uint64_t wanted = i % 3;
+                    const auto f = m.tryboot(wanted);
+                    wrong += f.outcome != Outcome::good || (wanted < 2 ? f.flags != wanted : f.flags > 1);
+                    calls++;
+                } else if (t == 5) {
+                    wrong += m.tryboot(i % 2, false).outcome != Outcome::notPrivileged;
+                } else {
+                    wrong += m.read(i % kMailboxRequests).outcome != Outcome::good;
+                }
+                m.firmware.passes(1 + i % 5);
+            }
+        });
+    }
+    crew.join();
+    XCTAssertEqual(wrong.load(), 0);
+    XCTAssertGreaterThan(calls.load(), 300);
+    XCTAssertEqual(m.firmware.most.load(), 1);
+    XCTAssertLessThanOrEqual(m.firmware.busy.load() * 4, m.firmware.now - start + 12);
+    XCTAssertTrue(m.firmware.wrong.empty());
+    const auto &asked = m.firmware.flagsAsked;
+    for (size_t i = 0; i < asked.size(); i++) {                 // before what is written and after it stands a question of the same caller's, and nothing else
+        if (asked[i].tag == 0x00038064) {
+            XCTAssertTrue(i > 0 && i + 1 < asked.size());
+            if (i > 0 && i + 1 < asked.size()) {
+                XCTAssertTrue(asked[i - 1].number + 1 == asked[i].number && asked[i].number + 1 == asked[i + 1].number);
+                XCTAssertTrue(asked[i - 1].by == asked[i].by && asked[i].by == asked[i + 1].by && asked[i - 1].tag == 0x00030064 && asked[i + 1].tag == 0x00030064);
+            }
+        }
+    }
+    Machine late;                                               // who waits for its turn for too long gets an error, has written nothing, and leaves the line
+    late.firmware.hiccups["version"] = 6000;
+    Machine::Flags f { Outcome::good };
+    Crew two { late.firmware };
+    two.add([&] { late.read(19); });
+    two.add([&] { late.firmware.passes(1); f = late.tryboot(1); });
+    two.join();
+    XCTAssertTrue(f.outcome == Outcome::timeout && late.firmware.flagsAsked.empty());
+    XCTAssertEqual(late.tryboot(1).flags, 1u);
 }
 
 @end

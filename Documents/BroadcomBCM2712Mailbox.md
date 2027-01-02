@@ -2,7 +2,7 @@
 
 Lets apps on macOS read the state of a Raspberry Pi 5 from its firmware: temperature, throttling, clocks, voltages, the power chip's readings, the firmware's version, and some of the settings it started with. The answers are those of the `vcgencmd` command under Linux. An IOKit driver in C++ with a small interface in plain C.
 
-It only reads. It changes nothing on the board, and it asks for no serial number, no MAC address and no OTP. The bootloader's settings can hold such things: of them it gives out only what it knows to be harmless, and the whole text to root alone ([below](#the-bootloaders-settings)).
+It only reads, but for one flag that root alone can set: that the next start reads `tryboot.txt` ([below](#the-flag-for-one-start-for-root)). It changes nothing else on the board, and it asks for no serial number, no MAC address and no OTP. The bootloader's settings can hold such things: of them it gives out only what it knows to be harmless, and the whole text to root alone ([below](#the-bootloaders-settings)).
 
 **It needs a function in the kernel** (below, "What it needs"). Without that function it does not start.
 
@@ -14,6 +14,8 @@ It only reads. It changes nothing on the board, and it asks for no serial number
 | The bootloader's settings and version, filtered, and five settings of config.txt: C1 chip | Works. The firmware answers all seven questions, and the bootloader's settings are the same as under Linux. The board has nothing in them that the filter hides: hiding runs in a simulator only |
 | All of these, D0 chip | Experimental |
 | The bootloader's settings and version unfiltered, for root alone | Experimental: runs in a simulator only |
+| The flag for one start, for root alone: D0 chip | Works: the next start reads `tryboot.txt`, and the one after it `config.txt` again. It needs a kernel that lets its two tags through |
+| The flag for one start, for root alone: C1 chip | Experimental |
 | Many callers at once | Experimental |
 | Apps that are killed in the middle of a call, wrong calls, the driver ending under load | Experimental |
 | A firmware that is slow, silent, or refuses | Experimental |
@@ -39,13 +41,15 @@ It only reads. It changes nothing on the board, and it asks for no serial number
 
 It must send one message at a time for all callers, may sleep, and must return: `kIOReturnSuccess`, `kIOReturnTimeout` (no answer), `kIOReturnBusy` (an older answer is still missing), or another error for a refusal. This driver uses the tags 0x00030080 (a text) and 0x00010002 (the board's revision). A kernel that filters what may be sent has to let these and the texts below through; without one of the texts only that request fails.
 
+The flag for one start has two tags of its own, 0x00030064 to read it and 0x00038064 to set it, one word each. The word of the second is 0 or 1, that of the first is 0xa5a5a5a5: if it comes back, the firmware has given no value. A kernel that does not let both through gives an error, and `kMailboxTryboot` gives `kIOReturnUnsupported`; everything else works without them.
+
 At its start the driver asks for the firmware's version. The log then says `started: board ..., firmware ...`. If it says `the firmware answers no texts: not started`, the kernel probably has no such function.
 
 There are no boot arguments.
 
 ## For apps
 
-[MailboxCalls.h](../BroadcomBCM2712Mailbox/MailboxCalls.h) is the whole contract, to be copied into the app's project. Any user may call, but not an app in the App Sandbox. There are five calls: the contract's version with the number of requests, one request by its number (`kMailboxRead`), the same with flags that say whether the answer is whole (`kMailboxReadWhole`), the bootloader's settings and version unfiltered, for root alone (`kMailboxReadOpen`), and the board's revision with the supply's current.
+[MailboxCalls.h](../BroadcomBCM2712Mailbox/MailboxCalls.h) is the whole contract, to be copied into the app's project. Any user may call, but not an app in the App Sandbox. There are six calls: the contract's version with the number of requests, one request by its number (`kMailboxRead`), the same with flags that say whether the answer is whole (`kMailboxReadWhole`), the bootloader's settings and version unfiltered, for root alone (`kMailboxReadOpen`), the board's revision with the supply's current, and the flag for one start, for root alone (`kMailboxTryboot`).
 
 | Requests | What the firmware is asked | An answer |
 |---|---|---|
@@ -94,7 +98,7 @@ They can hold MAC and IP addresses, names of servers and a serial number, and an
 | Everything else, and so perhaps a setting | `hidden` |
 | After `[config.txt]` | only the keys, as `arm_freq=hidden`; filters, comments and empty lines as above |
 
-[BootloaderFilter.hpp](../BroadcomBCM2712Mailbox/BootloaderFilter.hpp) has the list of the 35 harmless keys. `kMailboxReadWhole` says with the flag `kMailboxSomethingHidden` that a line is not as the firmware gave it, also if it is only a comment. An empty line sets no flag. In the bootloader's version, which has no comments, every line of another form gives `hidden`. **With either flag, or with a result code other than 0, the text is no base for a change of the settings:** they are written as a whole, and what is hidden or cut would be lost. The driver itself writes nothing.
+[BootloaderFilter.hpp](../BroadcomBCM2712Mailbox/BootloaderFilter.hpp) has the list of the 35 harmless keys. `kMailboxReadWhole` says with the flag `kMailboxSomethingHidden` that a line is not as the firmware gave it, also if it is only a comment. An empty line sets no flag. In the bootloader's version, which has no comments, every line of another form gives `hidden`. **With either flag, or with a result code other than 0, the text is no base for a change of the settings:** they are written as a whole, and what is hidden or cut would be lost. The driver itself never writes them.
 
 ### The open text, for root
 
@@ -105,6 +109,26 @@ They can hold MAC and IP addresses, names of servers and a serial number, and an
 - **Only a program whose effective user is root gets it.** The driver looks at that with every call, not when the connection is opened. So a program that gives up its rights loses this call, also on a connection that it has opened as root. Whoever is not root gets `kIOReturnNotPrivileged`, and the firmware is not asked.
 - **The driver does not keep it.** Each call asks the firmware anew, and the driver's memory for the text is wiped before the call ends. What the other calls give comes from the filtered answer alone.
 - **A program that reads it must not print it into a log,** nor put it into a report or a file that others can read: there may be addresses and a serial number in it.
+
+### The flag for one start, for root
+
+With this flag of the firmware's (`tryboot`) the next start reads `tryboot.txt` in place of `config.txt`. The firmware clears it before it starts anything, so the start after that is an ordinary one. An update can try a new version once that way.
+
+`kMailboxTryboot` takes one number and gives one, all the flags as the firmware has them after the call. The flag is bit 0.
+
+| Number | What it does |
+|---|---|
+| 0 | Takes the flag away |
+| 1 | Sets it |
+| 2 | Only reads |
+
+- **Only a program whose effective user is root may,** also to read. As with `kMailboxReadOpen` the driver looks at that with every call.
+- The driver reads first, writes only if the flag is not as wanted, and reads back. What it gives is what it has read, never what was asked for. No other question to the firmware from this driver comes between.
+- If any other bit is on, 0 and 1 write nothing and give `kIOReturnNotPermitted`. 2 gives all bits.
+- **`kIOReturnTimeout` means that it is not known** whether the flag is set: the firmware may still do it. Ask with 2 after five seconds.
+- `kIOReturnUnsupported` means that the firmware, or the kernel, does not take the question. It never means 0.
+- `kIOReturnIOError` means that the flags are not what was written.
+- The driver keeps nothing of it, and never does it by itself.
 
 ### An example
 
@@ -169,6 +193,7 @@ Tools/build.sh test Mailbox     # the unit tests
 | The tag for texts, and how a text is packed | The source of `vcgencmd` in Raspberry Pi's `utils` (BSD-3-Clause) |
 | The tag for the board's revision | `RpiMbox.h` in worproject/edk2-platforms (BSD-2-Clause-Patent) |
 | The bootloader's keys and the filters in brackets | Raspberry Pi's documentation of the bootloader and of `config.txt` |
+| The flag for one start and its two tags | Raspberry Pi's documentation of `tryboot` and its forum |
 | Which keys are harmless | Our choice |
 | The form of the answers, the power chip's channels and their order | The output of `vcgencmd` on a Pi 5 under Linux |
 | How a call goes up to the platform expert, how a connection ends | Apple's XNU: `IOService.cpp`, `IOUserClient.cpp` |

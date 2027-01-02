@@ -159,6 +159,8 @@ static IOReturn resultOf(Outcome outcome)
     case Outcome::unsupported: return kIOReturnUnsupported;
     case Outcome::timeout: return kIOReturnTimeout;
     case Outcome::notPrivileged: return kIOReturnNotPrivileged;
+    case Outcome::notPermitted: return kIOReturnNotPermitted;
+    case Outcome::ioError: return kIOReturnIOError;
     }
 }
 
@@ -175,6 +177,11 @@ IOReturn BroadcomBCM2712Mailbox::readWhole(uint64_t request, char *text, uint32_
 IOReturn BroadcomBCM2712Mailbox::readOpen(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags)
 {
     return isInactive() ? kIOReturnNotReady : resultOf(_answers->readOpen(request, text, room, length, code, age, flags));
+}
+
+IOReturn BroadcomBCM2712Mailbox::tryboot(uint64_t wanted, uint32_t &flags)
+{
+    return isInactive() ? kIOReturnNotReady : resultOf(_answers->tryboot(wanted, flags));
 }
 
 // MARK: - The user client
@@ -213,6 +220,7 @@ IOReturn BroadcomBCM2712MailboxUserClient::externalMethod(uint32_t selector, IOE
         { board, 0, 0, 2, 0 },
         { readWhole, 1, 0, 3, kIOUCVariableStructureSize },
         { readOpen, 1, 0, 3, kIOUCVariableStructureSize },
+        { tryboot, 1, 0, 1, 0 },
     };
     static_assert(sizeof(calls) / sizeof(calls[0]) == kMailboxSelectors);
     if (selector >= kMailboxSelectors) {
@@ -285,6 +293,16 @@ IOReturn BroadcomBCM2712MailboxUserClient::readOpen(OSObject *target, void *, IO
         arguments->scalarOutput[0] = static_cast<uint32_t>(code);
         arguments->scalarOutput[1] = age;
         arguments->scalarOutput[2] = flags;
+    }
+    return result;
+}
+
+IOReturn BroadcomBCM2712MailboxUserClient::tryboot(OSObject *target, void *, IOExternalMethodArguments *arguments)
+{
+    uint32_t flags = 0;
+    const IOReturn result = static_cast<BroadcomBCM2712MailboxUserClient *>(target)->_mailbox->tryboot(arguments->scalarInput[0], flags);
+    if (result == kIOReturnSuccess) {
+        arguments->scalarOutput[0] = flags;
     }
     return result;
 }

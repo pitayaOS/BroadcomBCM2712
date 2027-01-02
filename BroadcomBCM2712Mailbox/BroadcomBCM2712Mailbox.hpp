@@ -6,8 +6,8 @@
 //  SPDX-License-Identifier: Apache-2.0
 //
 //  Lets apps read the Raspberry Pi 5's state from its firmware: temperature, throttling, clocks, voltages, the power chip's readings, the board's revision. What
-//  they can ask is a fixed list (MailboxCalls.h); nothing on the board is changed, and what could identify it is hidden. Only root gets the
-//  bootloader's settings as they are.
+//  they can ask is a fixed list (MailboxCalls.h), and what could identify it is hidden. Only root gets the bootloader's settings as they are, and
+//  only root can change something: the firmware's flag for one start. Nothing else on the board is changed.
 //
 //  The questions go up to the platform expert, function "bcm2712-firmware", so that they take their turn with everybody else's. The driver
 //  sits on the device tree's node "firmware", which the platform expert uses, too.
@@ -38,6 +38,8 @@ public:
     IOReturn readWhole(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags);
     /// For root alone: whether the calling program is that is looked at here, at each call
     IOReturn readOpen(uint64_t request, char *text, uint32_t room, uint32_t &length, int32_t &code, uint64_t &age, uint32_t &flags);
+    /// For root alone, too, and looked at in the same way
+    IOReturn tryboot(uint64_t wanted, uint32_t &flags);
     uint32_t boardRevision() { return isInactive() ? 0 : _answers->boardRevision(); }
     uint32_t supplyMilliamps() const { return _supply; }
 
@@ -85,6 +87,7 @@ private:
     static IOReturn read(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
     static IOReturn readWhole(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
     static IOReturn readOpen(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
+    static IOReturn tryboot(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
     static IOReturn board(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
 
     OSSharedPtr<BroadcomBCM2712Mailbox> _mailbox;               // our provider, held: a call may still wait for its turn when both are being ended
