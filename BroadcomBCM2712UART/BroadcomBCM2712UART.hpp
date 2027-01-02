@@ -60,11 +60,15 @@ private:
     IOReturn open(uint32_t rate, UARTCallback callback, void *context);
     IOReturn close();
     IOReturn setRate(uint32_t rate);
+    IOReturn look(uint8_t *out, uint32_t room, uint32_t *count);
     IOReturn setPins(bool uart);
 
     /// Runs `work` on the port with its lock, if it is open, and has the callback called if there is something to tell.
     template <class Work>
     IOReturn withPort(Work work);
+    /// `change` is done once all has been sent. Waits for that, and sleeps meanwhile.
+    template <class Change>
+    IOReturn whenSent(Change change);
     bool interruptOccurred(IOFilterInterruptEventSource *source);
     void tell(IOInterruptEventSource *source, int count);
 
@@ -75,7 +79,7 @@ private:
     IOLock *_control;                           // around open and close. A callback must not take it, as close waits for that
     bool _stopped;                              // no open any more
 
-    IOSimpleLock *_lock;                        // around everything below; taken in the interrupt too
+    IOSimpleLock *_lock;                        // around everything below; taken in the interrupt too, so only with interrupts off: see look()
     Port *_port;
     bool _open;
     UARTCallback _callback;

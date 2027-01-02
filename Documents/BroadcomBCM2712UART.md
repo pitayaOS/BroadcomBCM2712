@@ -18,7 +18,8 @@ It needs [BroadcomBCM2712GPIO](BroadcomBCM2712GPIO.md), which gives it the pins.
 | Calls that the Bluetooth driver does not use, and wrong calls | Experimental |
 | What the driver does about lost bytes, framing errors, breaks, and an interrupt that never ends | Experimental |
 | Rates other than 115,200 and 3,000,000 | Experimental |
-| Sleep | Not supported yet: the driver has no power management |
+| A Bluetooth driver reads the port while the machine sleeps, to wake it | Works with a D0 chip: a keyboard and a mouse wake the Pi. With a C1 chip experimental. It needs a kernel with sleep; see [In sleep](#in-sleep) |
+| The port after a hibernation | Experimental: the Bluetooth driver has to close and open it |
 
 ## What you need
 
@@ -52,11 +53,27 @@ For other kexts, through `callPlatformFunction()` on the service `BroadcomBCM271
 | `kUARTFlush` | 1 received, 2 to send, 3 both | Empties queue and FIFO |
 | `kUARTHold` | 1 or 0 | 1 turns RTS off until 0, close or open |
 | `kUARTState` | `UARTState *` | Counters of bytes and errors, what still waits, and CTS |
+| `kUARTQuiet` | 1 or 0 | 1: no interrupt and no callback for what comes, until 0, close or open. Waits until all is sent, at most 500 ms |
+| `kUARTLook` | buffer, room, `uint32_t *` count | Only while quiet: what has come, at most 64 bytes. With interrupts off, and never waits |
 
 - Always 8 data bits, no parity, one stop bit, with RTS and CTS. A rate has to be right within 2 percent; 3,000,000 is exact, 115,200 is 0.2 percent off.
 - The callback says what has happened: bytes have come, there is room again, all is sent, bytes were lost, or the UART has failed. It runs on a thread and may call the driver, but not open or close.
-- Open, close and rate may sleep. Always pass `false` for `waitForFunction`.
+- Open, close, rate and quiet may sleep. Always pass `false` for `waitForFunction`.
 - **The Pi's Bluetooth chip wants RTS off while its power comes on.** With RTS on it answers a reset and then nothing else. So: open, hold, switch the power on, wait, let go. The power line is GPIO 29, through BroadcomBCM2712GPIO.
+
+## In sleep
+
+A Bluetooth keyboard can only wake the Pi if somebody reads what it sends. In sleep the kernel calls the drivers' own checks every 30 ms, on one core and with interrupts off. The UART and the Bluetooth chip keep their power, their clock and their rate. This driver lets the Bluetooth driver's check read the port; what the bytes mean, and whether they wake the Pi, is that driver's part. By itself this driver wakes nothing.
+
+1. Before the sleep the Bluetooth driver waits until all is sent and calls `kUARTQuiet` with 1. From then on the UART gives no interrupt, whatever else is called.
+2. Its check calls `kUARTLook`, with the name as an `OSSymbol` made before. First comes what was in the queue, then what is in the FIFO, in order.
+3. After the sleep it calls `kUARTQuiet` with 0. `kUARTReceived` is told if anything waits, and `kUARTReceive` goes on behind the last byte that `kUARTLook` gave.
+
+- Nothing is lost meanwhile: the UART switches RTS off when its FIFO is half full, and the chip keeps the rest.
+- **A longer packet comes in pieces.** About 17 bytes are in the FIFO when the chip stops. The next ones come once `kUARTLook` has emptied it: within microseconds, or for the next check.
+- What is given to be sent while it is quiet waits in the queue until it is over.
+- A hibernation takes the UART's settings away. Close and open again: open sets all of them, whatever was there.
+- An older version of this driver answers `kIOReturnUnsupported` to both calls.
 
 ## How it works
 

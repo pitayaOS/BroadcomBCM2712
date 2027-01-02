@@ -49,7 +49,7 @@ OSSharedPtr<IOMemoryMap> mapRegisters(const IOService *provider, uint32_t least)
     return OSSharedPtr<IOMemoryMap>(memory ? memory->map(kIOMapInhibitCache) : nullptr, OSNoRetain);
 }
 
-constexpr uint64_t kPatience = 500 * NSEC_PER_MSEC;     // for bytes that have to leave before the rate changes
+constexpr uint64_t kPatience = 500 * NSEC_PER_MSEC;     // for bytes that have to leave before the rate changes, or before it becomes quiet
 
 } // namespace
 
@@ -280,6 +280,13 @@ IOReturn BroadcomBCM2712UART::callPlatformFunction(const OSSymbol *name, bool wa
             return port.failed() ? kIOReturnDeviceError : port.hold(off == 1) ? kIOReturnSuccess : kIOReturnUnsupported;
         });
     }
+    if (name->isEqualTo(kUARTLook)) {
+        return look(static_cast<uint8_t *>(p1), count(p2), static_cast<uint32_t *>(p3));
+    }
+    if (name->isEqualTo(kUARTQuiet)) {
+        const uint32_t on = count(p1);
+        return on > 1 ? kIOReturnBadArgument : whenSent([&](Port &port) { return port.setQuiet(on == 1); });
+    }
     if (name->isEqualTo(kUARTRate)) {
         return setRate(count(p1));
     }
@@ -357,14 +364,40 @@ IOReturn BroadcomBCM2712UART::close()
     return result;
 }
 
+/// In the machine's sleep, on the only core that runs, with interrupts off: nothing here waits, prints, asks for memory, signals a thread or changes the
+/// interrupts. The lock is free there. Everybody takes it with interrupts off and lets go of it before they are on again, and until then no core stops.
+IOReturn BroadcomBCM2712UART::look(uint8_t *out, uint32_t room, uint32_t *count)
+{
+    if (count != nullptr) {
+        *count = 0;
+    }
+    if (out == nullptr || count == nullptr) {
+        return kIOReturnBadArgument;
+    }
+    if (!IOSimpleLockTryLock(_lock)) {
+        return kIOReturnBusy;
+    }
+    IOReturn result = kIOReturnNotOpen;
+    if (_open) {
+        result = kIOReturnNotPermitted;
+        if (_port->isQuiet()) {
+            *count = _port->look(out, room);
+            result = _port->failed() ? kIOReturnDeviceError : kIOReturnSuccess;     // whoever ends the quiet has the callback called
+        }
+    }
+    IOSimpleLockUnlock(_lock);
+    return result;
+}
+
 /// Without _control: a callback may call it while close() waits for that callback.
-IOReturn BroadcomBCM2712UART::setRate(uint32_t rate)
+template <class Change>
+IOReturn BroadcomBCM2712UART::whenSent(Change change)
 {
     IOReturn result;
     for (const uint64_t end = Time().nanoseconds() + kPatience;; IOSleep(1)) {      // a sleep may be longer: the clock counts, not the turns
         const bool last = Time().nanoseconds() >= end;
         result = withPort([&](Port &port) {
-            switch (port.setRate(rate)) {
+            switch (change(port)) {
             case Port::Change::done: return kIOReturnSuccess;
             case Port::Change::busy: return kIOReturnTimeout;
             case Port::Change::impossible: return kIOReturnUnsupported;
@@ -375,6 +408,12 @@ IOReturn BroadcomBCM2712UART::setRate(uint32_t rate)
             break;
         }
     }
+    return result;
+}
+
+IOReturn BroadcomBCM2712UART::setRate(uint32_t rate)
+{
+    const IOReturn result = whenSent([&](Port &port) { return port.setRate(rate); });
     if (result == kIOReturnSuccess) {
         setProperty("Rate", rate, 32);
     }

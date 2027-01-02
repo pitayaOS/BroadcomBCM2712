@@ -1134,7 +1134,7 @@
         "MODULE_NAME": "io.xcr.BroadcomBCM2712UART",
         "MODULE_START": "0",
         "MODULE_STOP": "0",
-        "MODULE_VERSION": "1.0.0d3",
+        "MODULE_VERSION": "1.0.0d5",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",

@@ -249,6 +249,47 @@ public:
 
     enum class Change { done, busy, impossible, failed };
 
+    /// On: no interrupt and no event but kUARTFailed until it is off again, whatever else is called; then all that waits is told. What is given to be sent
+    /// meanwhile stays in the queue. Busy as long as something is to be sent from before: nobody would fill the FIFO again.
+    Change setQuiet(bool on)
+    {
+        if (on == _isQuiet || _failed) {
+            _isQuiet = on && _isQuiet;
+            return _failed ? Change::failed : Change::done;
+        }
+        if (on) {
+            if (_out.count() != 0 || !(lineStatus() & kAllSent)) {
+                return Change::busy;
+            }
+            _isQuiet = true;
+            enable(0);
+        } else {
+            _isQuiet = false;
+            pull();                                             // a few bytes that have stood in the FIFO for long may bring no interrupt any more
+            if (_in.count() != 0) {
+                _events |= kUARTReceived;                       // also for what was there before: nobody has to remember
+            }
+            if (!_failed) {
+                push();
+            }
+        }
+        return _failed ? Change::failed : Change::done;
+    }
+    bool isQuiet() const { return _isQuiet; }
+
+    /// Only while it is quiet: first from the queue, then from the FIFO, and no register is written. Returns how many bytes it gave. Fewer than there was
+    /// room for: the FIFO is empty, or had breaks.
+    uint32_t look(uint8_t *out, uint32_t room)
+    {
+        const uint32_t most = room < kUARTLookMost ? room : kUARTLookMost;
+        uint32_t given = 0;
+        while (given < most && _in.count() != 0) {
+            out[given++] = _in.take();
+        }
+        for (uint32_t n = given; n < most && !_failed && next([&](uint8_t byte) { out[given++] = byte; }); n++) { }
+        return given;
+    }
+
     /// Busy as long as something is to be sent: a byte would leave with half of each rate.
     Change setRate(uint32_t rate)
     {
@@ -292,11 +333,11 @@ public:
     /// kUART..., what has happened since the last call. That all was sent is not told if more has been given since: it will be told again.
     uint32_t takeEvents()
     {
-        const uint32_t events = _out.count() != 0 || _sending ? _events & ~kUARTSent : _events;
-        _events = 0;
-        return events;
+        const uint32_t told = events();
+        _events &= ~told;
+        return _out.count() != 0 || _sending ? told & ~kUARTSent : told;
     }
-    uint32_t events() const { return _events; }
+    uint32_t events() const { return _isQuiet ? _events & kUARTFailed : _events; }
 
     UARTState state()
     {
@@ -325,13 +366,14 @@ private:
 
     void enable(uint32_t interrupts)
     {
+        interrupts = _isQuiet ? 0 : interrupts;                 // pull() and push() say anew what they want once that is over
         if (interrupts != _enabled) {
             _enabled = interrupts;
             _registers.write(kEnable, interrupts);
         }
     }
 
-    /// No interrupts, RTS off, nothing in the FIFOs, no loopback.
+    /// No interrupts, RTS off, nothing in the FIFOs, no loopback. For a port that is closed; setQuiet() is for an open one.
     void quiet()
     {
         _registers.write(kLine, k8N1);                          // first: until here the first two registers may be the divisor's
@@ -339,7 +381,7 @@ private:
         _enabled = 0;
         _registers.write(kFIFO, kFIFOOn | kHalfFull | kClearReceived | kClearSend);
         _registers.write(kModem, 0);                            // after that: with it a loopback ends, and what was still to be sent would go to the wire
-        _held = _broken = false;
+        _held = _broken = _isQuiet = false;
     }
 
     void setDivisor(uint32_t by)
@@ -367,24 +409,36 @@ private:
         return status;
     }
 
+    /// Takes one byte from the FIFO and gives it to `give`. False: there is none, or there is no end to the breaks.
+    template <class Give>
+    bool next(Give give)
+    {
+        if (!(lineStatus() & kReady)) {
+            return false;
+        }
+        const auto byte = static_cast<uint8_t>(_registers.read(kData));
+        _counters.received++;
+        if (!_broken) {                                         // a break's byte is the UART's own
+            give(byte);
+            _breaks = 0;
+        } else if (++_breaks >= kMostBreaks) {                  // no line does that: the registers read as ones, or the other side is dead
+            fail();
+            return false;
+        }
+        _broken = false;
+        return true;
+    }
+
     /// From the FIFO into the queue. With the queue full the rest stays in the FIFO: that turns RTS off, and the other side stops.
     void pull()
     {
-        for (uint32_t n = 0; n < kMostAtOnce && _in.room() != 0; n++) {
-            if (!(lineStatus() & kReady)) {
-                break;
-            }
-            const auto byte = static_cast<uint8_t>(_registers.read(kData));
-            _counters.received++;
-            if (!_broken) {                                     // a break's byte is the UART's own
-                _in.put(byte);
-                _events |= kUARTReceived;
-                _breaks = 0;
-            } else if (++_breaks >= kMostBreaks) {              // no line does that: the registers read as ones, or the other side is dead
-                fail();
-                return;
-            }
-            _broken = false;
+        const auto keep = [&](uint8_t byte) {
+            _in.put(byte);
+            _events |= kUARTReceived;
+        };
+        for (uint32_t n = 0; n < kMostAtOnce && _in.room() != 0 && next(keep); n++) { }
+        if (_failed) {
+            return;
         }
         _held = _in.room() == 0;
         enable(_held ? _enabled & ~kReceived : _enabled | kReceived);
@@ -393,6 +447,10 @@ private:
     /// From the queue into the FIFO, if that is empty; how far it is filled cannot be seen.
     void push()
     {
+        if (_isQuiet) {                                         // no half packets. _sending, so that the end is told later even if a flush comes first
+            _sending |= _out.count() != 0;
+            return;
+        }
         if ((_out.count() != 0 || _sending) && (lineStatus() & kSendEmpty)) {
             uint32_t n = 0;
             for (; n < _depth && _out.count() != 0; n++) {
@@ -581,6 +639,7 @@ private:
     bool _held = false;                                         // the queue was full, what comes stays in the FIFO
     bool _sending = false;                                      // the FIFO was filled, and has not been seen empty since
     bool _wantsRoom = false;
+    bool _isQuiet = false;
     bool _failed = false;
     bool _holds = false;                                        // RTS can be held off: seen in the examination
     UARTState _counters = {};

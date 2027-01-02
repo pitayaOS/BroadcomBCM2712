@@ -57,6 +57,7 @@ struct UARTModel {
     uint64_t now = 0;
     uint32_t lost = 0;                  // bytes from the other end that found the FIFO full
     unsigned reads[8] = {}, writes[8] = {};
+    uint32_t everEnabled = 0;           // interrupts that were on at any moment since the test set this to 0
 
     // MARK: Registers
 
@@ -129,6 +130,7 @@ struct UARTModel {
             if (latch) { newDivisor((divisor & 0xff) | value << 8); break; }
             if ((value & 2) && !(enable & 2) && sendFIFO.empty()) { sendEmptyPending = true; }
             enable = value & 0xf;
+            everEnabled |= enable;
             break;
         case 2:
             if ((value & 0xc0) != 0x80) { complain("another trigger level than half of the FIFO"); }

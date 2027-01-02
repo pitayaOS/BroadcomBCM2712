@@ -31,7 +31,7 @@
 | The watchdog | Experimental, D0 chip only. It needs no boot argument |
 | The processor's clocks, the mailbox | Experimental, D0 chip only |
 | Sound over HDMI | Experimental, D0 chip only: macOS has the output and plays to it without an error. Whether it is heard is not known |
-| Bluetooth's serial port and pins | Experimental, D0 chip only: the port runs at 3,000,000 baud, and macOS has Bluetooth on. No device has been connected |
+| Bluetooth's serial port and pins | Experimental, D0 chip only: the port runs at 3,000,000 baud, and a Bluetooth keyboard and mouse work |
 | The video decoder, with the helper built for 27 | Experimental, D0 chip only: the helper runs, and the small picture that is built into it comes out right. Films are not tried. Safari decodes films with the processor there, as macOS 27 lets it use such a decoder only in a virtual machine |
 | The SD card slot | Experimental, D0 chip only: a card is read, also after the Pi has slept with it in the slot. Writing is not tried |
 | Everything on a Pi with a C1 chip | Not tried |

@@ -952,4 +952,377 @@ Bytes random(size_t size, uint32_t seed)
     }
 }
 
+// MARK: Quiet, for the machine's sleep
+
+/// Whatever is called, the register for the interrupts is 0 and nobody writes another number to it, not even for a moment.
+- (void)testQuietKeepsTheInterruptsOff
+{
+    Rig rig(3'000'000);
+    const Bytes in = random(Port::kReceiveSize + 2000, 20), out = random(100, 21);
+    rig.comes(in);
+    rig.run(100'000'000);                                       // the queue is full, and the FIFO too
+    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done);
+    XCTAssertEqual(rig.model.enabled(), 0u);
+    rig.model.everEnabled = 0;
+    const auto isOff = [&](const char *after) {
+        XCTAssertEqual(rig.model.everEnabled | rig.model.enabled(), 0u, "after %s", after);
+        XCTAssertFalse(rig.model.interrupt(), "after %s", after);
+        XCTAssertEqual(rig.port->events(), 0u, "after %s", after);
+        XCTAssertEqual(rig.port->takeEvents(), 0u, "after %s", after);
+        rig.model.run(200'000);
+    };
+    Bytes got = rig.receive(Port::kReceiveSize / 2 + 1);        // takes from the FIFO too
+    isOff("receive");
+    Bytes some(kUARTLookMost);
+    some.resize(rig.port->look(some.data(), kUARTLookMost));
+    got.insert(got.end(), some.begin(), some.end());
+    isOff("look");
+    XCTAssertTrue(rig.port->service());
+    isOff("an interrupt that was on its way");
+    XCTAssertEqual(rig.send(out), out.size());
+    isOff("send");
+    const UARTState state = rig.port->state();
+    XCTAssertEqual(state.sendWaiting, out.size());
+    XCTAssertGreaterThan(state.receiveWaiting, 0u);
+    XCTAssertEqual(state.rate, 3'000'000u);
+    isOff("state");
+    XCTAssertTrue(rig.port->setRate(3'000'000) == Port::Change::busy);
+    isOff("a rate with bytes to be sent");
+    XCTAssertTrue(rig.port->hold(true) && rig.port->hold(false));
+    isOff("hold");
+    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done, "twice is as once");
+    isOff("quiet");
+    const Bytes more = rig.receive();
+    got.insert(got.end(), more.begin(), more.end());
+    isOff("a receive of all");
+    XCTAssertTrue(std::equal(got.begin(), got.end(), in.begin()));
+    rig.port->flushSend();
+    isOff("a flush of what is to be sent");
+    XCTAssertTrue(rig.port->setRate(3'000'000) == Port::Change::done);
+    isOff("a rate");
+    rig.port->flushReceived();
+    isOff("a flush of what has come");
+    XCTAssertEqual(rig.model.lost, 0u);
+    XCTAssertTrue(rig.port->setQuiet(false) == Port::Change::done);
+    XCTAssertEqual(rig.model.enabled() & 1u, 1u);
+    NO_VIOLATIONS(rig);
+}
+
+/// As a wake check does it: fewer and more bytes than the FIFO holds, one look every 30 ms, and after the sleep receive goes on behind the last byte.
+- (void)testLookInTheSleep
+{
+    for (uint32_t before : { 0u, 1u, 40u, 64u, 100u, 300u }) {
+        for (uint32_t meanwhile : { 0u, 1u, 15u, 16u, 20u, 32u, 33u, 200u }) {
+            for (uint32_t room : { 1u, 7u, 64u, 1000u }) {
+                for (unsigned looks : { 0u, 1u, 3u }) {
+                    Rig rig(3'000'000);
+                    const Bytes in = random(before + meanwhile, before + meanwhile);
+                    rig.comes(Bytes(in.begin(), in.begin() + before));
+                    rig.run(5'000'000);
+                    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done);
+                    XCTAssertEqual(rig.port->state().receiveWaiting, before);
+                    rig.comes(Bytes(in.begin() + before, in.end()));
+                    Bytes got;
+                    const auto written = [&] { unsigned n = 0; for (unsigned w : rig.model.writes) { n += w; } return n; };
+                    const unsigned writes = written();
+                    for (unsigned i = 0; i < looks; i++) {
+                        rig.model.run(30'000'000);
+                        const uint32_t there = rig.port->state().receiveWaiting + rig.model.inFIFO();
+                        Bytes some(1000, 0xee);
+                        const uint32_t n = rig.port->look(some.data(), room);
+                        XCTAssertGreaterThanOrEqual(n, std::min(there, std::min<uint32_t>(room, kUARTLookMost)));
+                        XCTAssertLessThanOrEqual(n, std::min<uint32_t>(room, kUARTLookMost));
+                        XCTAssertTrue(std::all_of(some.begin() + n, some.end(), [](uint8_t b) { return b == 0xee; }), "nothing behind them");
+                        got.insert(got.end(), some.begin(), some.begin() + n);
+                    }
+                    XCTAssertEqual(written(), writes, "it only reads");
+                    rig.model.run(30'000'000);
+                    const bool waits = rig.port->state().receiveWaiting + rig.model.inFIFO() != 0;
+                    (void)rig.port->takeEvents();
+                    XCTAssertTrue(rig.port->setQuiet(false) == Port::Change::done);
+                    XCTAssertEqual((rig.port->takeEvents() & kUARTReceived) != 0, waits, "told at once, and only if there is something");
+                    rig.run(5'000'000);
+                    const Bytes rest = rig.receive();
+                    got.insert(got.end(), rest.begin(), rest.end());
+                    XCTAssertTrue(got == in, "%u before, %u meanwhile, room for %u, %u looks: %zu", before, meanwhile, room, looks, got.size());
+                    XCTAssertEqual(rig.model.lost, 0u);
+                    NO_VIOLATIONS(rig);
+                }
+            }
+        }
+    }
+}
+
+/// A packet that is longer than half the FIFO: the first look finds what came before RTS went off, and lets the next bytes come by that.
+- (void)testALongPacketComesInPieces
+{
+    for (bool atEmpty : { true, false }) {
+        Rig rig(3'000'000);
+        rig.model.reassertsAtEmpty = atEmpty;
+        rig.model.peerLag = 1;
+        const Bytes in = random(40, 22);
+        XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done);
+        rig.comes(in);
+        rig.model.run(30'000'000);
+        XCTAssertEqual(rig.model.inFIFO(), 17u);
+        XCTAssertFalse(rig.model.rts());
+        Bytes got(64);
+        uint32_t n = rig.port->look(got.data(), 64);
+        XCTAssertGreaterThanOrEqual(n, 17u);
+        XCTAssertLessThan(n, in.size());
+        for (unsigned turn = 0; turn < 3; turn++) {
+            rig.model.run(100'000);                             // the chip's time for half a FIFO, not the next check's 30 ms
+            n += rig.port->look(got.data() + n, 64 - n);
+        }
+        got.resize(n);
+        XCTAssertTrue(got == in);
+        XCTAssertEqual(rig.model.lost, 0u);
+    }
+}
+
+/// What was told to nobody yet when it became quiet, and what happened then, is told afterwards.
+- (void)testQuietKeepsTheEvents
+{
+    Rig rig(115'200);
+    rig.send({ 1, 2, 3 });
+    rig.comes({ 4 });
+    rig.model.run(1'000'000);                                   // all has left, and the interrupt for that was not served
+    XCTAssertTrue(rig.model.interrupt());
+    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done);
+    XCTAssertEqual(rig.model.enabled(), 0u);
+    XCTAssertFalse(rig.model.interrupt());
+    XCTAssertEqual(rig.port->takeEvents(), 0u);
+    rig.model.peerLag = 1000;
+    rig.comes(random(60, 23));                                  // more than fits, from a chip that does not look at RTS
+    rig.model.run(10'000'000);
+    uint8_t some[64];
+    XCTAssertEqual(rig.port->look(some, 64), 32u);
+    XCTAssertEqual(rig.port->takeEvents(), 0u);
+    XCTAssertEqual(rig.port->state().overruns, 1u);
+    XCTAssertTrue(rig.port->setQuiet(false) == Port::Change::done);
+    XCTAssertEqual(rig.port->takeEvents(), kUARTSent | kUARTOverrun, "and not that something came: nothing is there");
+    XCTAssertEqual(rig.port->takeEvents(), 0u, "once");
+}
+
+- (void)testQuietWaitsUntilAllIsSent
+{
+    Rig rig(115'200);
+    const Bytes out = random(100, 24);
+    rig.send(out);
+    rig.model.run(10'000'000);                                  // the FIFO is empty, and the interrupt has not been served: the queue is not
+    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::busy);
+    unsigned turns = 0;
+    while (rig.port->setQuiet(true) == Port::Change::busy && turns++ < 100'000) {
+        XCTAssertFalse(rig.port->isQuiet());
+        XCTAssertNotEqual(rig.model.enabled() & 1u, 0u, "all goes on until then");
+        rig.run(1'000);
+    }
+    XCTAssertTrue(rig.model.fromUs == out && rig.port->isQuiet());
+    XCTAssertEqual(rig.port->state().sendWaiting, 0u);
+    XCTAssertTrue(rig.port->setQuiet(false) == Port::Change::done);
+
+    rig.model.peerReady = false;                                // a chip that takes nothing: it never becomes quiet, and nothing is lost by the attempt
+    rig.model.fromUs.clear();
+    rig.send(out);
+    rig.run(10'000'000);
+    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::busy);
+    rig.comes({ 1, 2 });
+    rig.model.peerReady = true;
+    rig.run(20'000'000);
+    XCTAssertTrue(rig.model.fromUs == out);
+    XCTAssertTrue(rig.receive() == Bytes({ 1, 2 }));
+    NO_VIOLATIONS(rig);
+}
+
+/// It stays in the queue, whole: half a packet would leave the chip waiting for as long as the machine sleeps.
+- (void)testSendWhileQuiet
+{
+    Rig rig(3'000'000);
+    const Bytes out = random(5000, 25);
+    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done);
+    XCTAssertEqual(rig.send(Bytes(out.begin(), out.begin() + 10)), 10u);
+    XCTAssertEqual(rig.port->send(out.data() + 10, 4990), Port::kSendSize - 10);
+    rig.model.run(100'000'000);
+    XCTAssertTrue(rig.model.fromUs.empty() && rig.model.quiet());
+    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done, "it is so already, and waits for nothing");
+    XCTAssertTrue(rig.port->setQuiet(false) == Port::Change::done);
+    XCTAssertEqual(rig.port->takeEvents(), 0u);
+    rig.run(100'000'000);
+    XCTAssertEqual(rig.events, kUARTSent | kUARTRoom);
+    XCTAssertTrue(rig.model.fromUs == Bytes(out.begin(), out.begin() + Port::kSendSize));
+
+    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done);
+    XCTAssertEqual(rig.port->send(out.data(), 5000), Port::kSendSize);
+    rig.port->flushSend();
+    rig.model.fromUs.clear();
+    XCTAssertTrue(rig.port->setQuiet(false) == Port::Change::done);
+    XCTAssertEqual(rig.port->takeEvents(), kUARTSent | kUARTRoom, "who waits for the end must not wait for ever");
+    rig.run(1'000'000);
+    XCTAssertTrue(rig.model.fromUs.empty());
+    XCTAssertEqual(rig.model.enabled(), 1u);
+    NO_VIOLATIONS(rig);
+}
+
+- (void)testQuietOffWithoutOn
+{
+    Rig rig(115'200);
+    const auto touched = [&] { unsigned n = 0; for (unsigned i = 0; i < 8; i++) { n += rig.model.writes[i] + rig.model.reads[i]; } return n; };
+    const unsigned before = touched();
+    XCTAssertTrue(rig.port->setQuiet(false) == Port::Change::done);
+    XCTAssertEqual(touched(), before);
+    XCTAssertEqual(rig.port->events(), 0u);
+}
+
+- (void)testQuietEndsWithCloseAndOpen
+{
+    for (bool closes : { true, false }) {
+        Rig rig(3'000'000);
+        XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done);
+        rig.comes(random(100, 26));
+        rig.model.run(1'000'000);
+        rig.model.toUs.clear();
+        if (closes) { rig.port->close(); XCTAssertFalse(rig.port->isQuiet()); }
+        rig.model.run(1'000'000);
+        XCTAssertTrue(rig.port->open(3'000'000));
+        XCTAssertFalse(rig.port->isQuiet());
+        XCTAssertEqual(rig.model.enabled(), 1u);
+        rig.comes({ 1, 2 });
+        rig.send({ 3, 4 });
+        rig.run(1'000'000);
+        XCTAssertTrue(rig.receive() == Bytes({ 1, 2 }));
+        XCTAssertTrue(rig.model.fromUs == Bytes({ 3, 4 }));
+        XCTAssertEqual(rig.events, kUARTReceived | kUARTSent);
+        NO_VIOLATIONS(rig);
+    }
+}
+
+/// As in pull(): errors are counted, a break is no byte, also one that state() has seen first, and a look has an end.
+- (void)testErrorsInALook
+{
+    Rig rig(115'200);
+    XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done);
+    rig.model.toUs = { 0 | UARTModel::kBreak, 1, 2 | UARTModel::kBadStop, 0 | UARTModel::kBreak, 3 };
+    rig.model.run(10'000'000);
+    XCTAssertEqual(rig.port->state().breaks, 1u);
+    Bytes some(64);
+    some.resize(rig.port->look(some.data(), 64));
+    XCTAssertTrue(some == Bytes({ 1, 2, 3 }));
+    UARTState state = rig.port->state();
+    XCTAssertEqual(state.breaks, 2u);
+    XCTAssertEqual(state.framingErrors, 1u);
+    XCTAssertEqual(state.received, 5u);
+
+    Rig line(3'000'000);                                        // a UART that always has one more, and it is nothing
+    XCTAssertTrue(line.port->setQuiet(true) == Port::Change::done);
+    line.model.stuckStatus = 0x71;
+    line.model.emptyTimeout = true;
+    const unsigned before = line.model.reads[0];
+    uint8_t bytes[64];
+    XCTAssertEqual(line.port->look(bytes, 64), 0u);
+    XCTAssertEqual(line.model.reads[0] - before, 64u);
+    for (unsigned turn = 0; turn < 100 && !line.port->failed(); turn++) { XCTAssertEqual(line.port->look(bytes, 64), 0u); }
+    XCTAssertTrue(line.port->failed(), "a thousand in a row");
+    const unsigned looked = line.model.reads[5];
+    XCTAssertEqual(line.port->look(bytes, 64), 0u);
+    XCTAssertEqual(line.model.reads[5], looked, "nobody touches it any more");
+    XCTAssertEqual(line.port->events(), kUARTFailed, "this is told at once");
+    XCTAssertTrue(line.port->setQuiet(true) == Port::Change::failed);
+    XCTAssertEqual(line.port->takeEvents(), kUARTFailed);
+    XCTAssertTrue(line.port->setQuiet(false) == Port::Change::failed);
+    XCTAssertFalse(line.port->isQuiet());
+    XCTAssertTrue(line.port->setQuiet(true) == Port::Change::failed);
+    XCTAssertFalse(line.port->isQuiet());
+    XCTAssertEqual(line.model.enabled(), 0u);
+}
+
+/// After a hibernation: somebody else has set the registers, also with the divisor in place of the first two. Close and open set all of them.
+- (void)testRegistersOfSomebodyElse
+{
+    for (bool isQuiet : { false, true }) {
+        for (uint32_t line : { 0x1bu, 0x80u, 0x9fu, 0x03u }) {
+            for (uint32_t enabled : { 0u, 0xfu }) {
+                Rig rig(3'000'000);
+                if (isQuiet) { XCTAssertTrue(rig.port->setQuiet(true) == Port::Change::done); }
+                rig.model.write(3, 0x80);
+                rig.model.write(0, 0x34);
+                rig.model.write(1, 0x12);
+                rig.model.write(3, 0);
+                rig.model.write(1, enabled);
+                rig.model.write(4, 0x10);
+                rig.model.write(3, line);
+                rig.port->close();
+                XCTAssertTrue(rig.port->open(3'000'000));
+                XCTAssertEqual(rig.model.enabled(), 1u);
+                XCTAssertEqual(rig.model.modemControl(), 0x2au);
+                XCTAssertEqual(rig.model.rate(), 3'000'000u);
+                const Bytes in = random(300, 27), out = random(300, 28);
+                rig.comes(in);
+                rig.send(out);
+                rig.run(5'000'000);
+                XCTAssertTrue(rig.receive() == in);
+                XCTAssertTrue(rig.model.fromUs == out);
+                NO_VIOLATIONS(rig);
+            }
+        }
+    }
+}
+
+/// Sleeps at any moment, with a client that does all else too: each byte comes once and in its order, and after each sleep it is told of what waits.
+- (void)testAnyOrderWithSleeps
+{
+    for (uint32_t seed = 0; seed < 40; seed++) {
+        std::mt19937 dice(seed);
+        const auto roll = [&](uint32_t n) { return static_cast<uint32_t>(dice() % n); };
+        Rig rig;
+        rig.model.reassertsAtEmpty = roll(2);
+        rig.model.peerLag = roll(16);
+        Time time{ rig.model };
+        rig.port->examine(time);
+        rig.port->open(3'000'000);
+        rig.model.peerRate = 3'000'000;
+        const Bytes in = random(40'000, seed + 300), out = random(40'000, seed + 400);
+        Bytes got;
+        size_t came = 0, sent = 0;
+        unsigned sleeps = 0;
+        const auto take = [&](const Bytes &more) { got.insert(got.end(), more.begin(), more.end()); };
+        for (unsigned turn = 0; turn < 200'000 && (got.size() < in.size() || rig.model.fromUs.size() < out.size()); turn++) {
+            switch (roll(6)) {
+            case 0:
+                for (uint32_t n = roll(2000); n > 0 && came < in.size(); n--) { rig.model.toUs.push_back(in[came++]); }
+                break;
+            case 1:
+                sent += rig.port->send(out.data() + sent, std::min<uint32_t>(roll(3000), static_cast<uint32_t>(out.size() - sent)));
+                break;
+            case 2: take(rig.receive(roll(5000))); break;
+            case 3:
+                for (unsigned n = 0; n < 2000 && roll(50) && rig.port->state().sendWaiting != 0; n++) { rig.run(100'000); }
+                if (rig.port->setQuiet(true) != Port::Change::done) { break; }
+                sleeps++;
+                rig.model.everEnabled = 0;
+                for (uint32_t n = roll(20); n > 0; n--) {
+                    rig.model.run(roll(200'000));
+                    Bytes some(64);
+                    some.resize(rig.port->look(some.data(), roll(100)));
+                    take(some);
+                    if (roll(10) == 0) { take(rig.receive(roll(5000))); }
+                    if (roll(10) == 0) { sent += rig.port->send(out.data() + sent, std::min<uint32_t>(roll(300), static_cast<uint32_t>(out.size() - sent))); }
+                }
+                XCTAssertEqual(rig.model.everEnabled | rig.port->takeEvents(), 0u, "seed %u", seed);
+                XCTAssertTrue(rig.port->setQuiet(false) == Port::Change::done);
+                XCTAssertTrue(rig.port->state().receiveWaiting == 0 || (rig.port->events() & kUARTReceived), "seed %u", seed);
+                break;
+            default: rig.run(roll(20) ? roll(100'000) : roll(5'000'000), roll(20'000)); break;
+            }
+        }
+        XCTAssertTrue(got == in, "seed %u: %zu of %zu bytes", seed, got.size(), in.size());
+        XCTAssertTrue(rig.model.fromUs == out, "seed %u: %zu of %zu bytes", seed, rig.model.fromUs.size(), out.size());
+        XCTAssertGreaterThan(sleeps, 5u);
+        XCTAssertEqual(rig.model.lost, 0u);
+        const UARTState state = rig.port->state();
+        XCTAssertEqual(state.received, in.size());
+        XCTAssertEqual(state.sent, out.size());
+        NO_VIOLATIONS(rig);
+    }
+}
+
 @end
