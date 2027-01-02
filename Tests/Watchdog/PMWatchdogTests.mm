@@ -5,7 +5,7 @@
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
 //
-//  Runs WatchdogHardware.h on the Mac against a model of the PM block. The model is strict where a mistake would reset the Pi or change
+//  Runs WatchdogHardware.h, WatchdogChoice.h and WatchdogSleep.h on the Mac against a model of the PM block, and of the kernel's calls in sleep. The model is strict where a mistake would reset the Pi or change
 //  how it boots: a write without the password, or to any register but the watchdog's two, is a violation and fails the test.
 //
 
@@ -15,6 +15,7 @@
 #include <vector>
 #include "../../BroadcomBCM2712Watchdog/WatchdogChoice.h"
 #include "../../BroadcomBCM2712Watchdog/WatchdogHardware.h"
+#include "../../BroadcomBCM2712Watchdog/WatchdogSleep.h"
 
 namespace {
 
@@ -62,6 +63,42 @@ struct PMBlock {
     }
 };
 using Hardware = WatchdogHardware<PMBlock>;
+using Sleep = WatchdogSleep<Hardware>;
+constexpr uint32_t kGuard = 15000;
+
+/// A Pi with the watchdog's driver in it, and XNU's wake checks: 0 places is a kernel that does not know them
+struct Machine {
+    PMBlock pm;
+    Sleep sleep {};
+    int places = 8, others = 0, asked = 0;
+    bool isOurs = false, isOn = true, isHeld = false;
+
+    bool ask()
+    {
+        asked++;
+        isOurs = isOurs || others < places;
+        return isOurs;
+    }
+    void start()
+    {
+        if (isOn) {
+            Hardware::run(pm, Hardware::kLongest);
+            sleep.takePlace([this] { return ask(); });
+        }
+    }
+    Sleep::Way down(bool writesImage = false) { return sleep.begin(pm, isOn, isHeld, writesImage, [this] { return ask(); }); }
+    /// As arm64_prepare_for_sleep() does it: a call, then 30 ms of waiting
+    void asleep(double seconds)
+    {
+        for (double t = 0; t < seconds; t += 0.03) {
+            if (isOurs) {
+                sleep.feed(pm);
+            }
+            pm.pass(0.03);
+        }
+    }
+    void up() { sleep.end(pm, isOn, isHeld, kGuard); }
+};
 
 } // namespace
 
@@ -244,6 +281,194 @@ using Hardware = WatchdogHardware<PMBlock>;
     XCTAssertFalse(pm.wasReset);
     XCTAssertEqual(Hardware::left(pm), 11999u);
     XCTAssertTrue(pm.violations.empty());
+}
+
+// Sleep
+
+- (void)testTheKernelSetsItBackThroughALongSleep
+{
+    Machine pi;
+    pi.start();
+    pi.pm.pass(4);                                  // a pat was just due
+    XCTAssert(pi.down() == Sleep::Way::fed);
+    XCTAssertEqual(Hardware::left(pi.pm), 15999u);
+    pi.pm.pass(3);                                  // the cores go down
+    pi.asleep(600);
+    pi.pm.pass(2);                                  // and come back
+    XCTAssertFalse(pi.pm.wasReset);
+    pi.up();
+    XCTAssertEqual(Hardware::left(pi.pm), 15999u);
+    XCTAssertGreaterThan(pi.sleep.feeds(), 19000u);
+    XCTAssertEqualWithAccuracy(pi.sleep.leastLeft(), 12999u, 50);       // the 3 s on the way down were the longest
+    XCTAssertEqual(pi.asked, 1);                    // the place is kept
+    pi.pm.pass(15.9);
+    XCTAssertFalse(pi.pm.wasReset);
+    pi.pm.pass(0.2);                                // the pats go on, or the board restarts
+    XCTAssertTrue(pi.pm.wasReset);
+    XCTAssertTrue(pi.pm.violations.empty());
+}
+
+- (void)testAMachineThatHangsInItsSleepRestarts
+{
+    for (double slept : { 0.0, 60.0 }) {            // on its last steps down; asleep or on its first steps back
+        Machine pi;
+        pi.start();
+        pi.down();
+        pi.asleep(slept);
+        XCTAssertFalse(pi.pm.wasReset);
+        pi.pm.pass(16.1);
+        XCTAssertTrue(pi.pm.wasReset);
+    }
+}
+
+- (void)testTheLastSecondsOfAWakingCountAsLeft
+{
+    Machine pi;
+    pi.start();
+    pi.down();
+    pi.asleep(1);
+    pi.pm.pass(10);
+    pi.up();
+    XCTAssertEqualWithAccuracy(pi.sleep.leastLeft(), 5999u, 50);
+}
+
+- (void)testWithAKernelThatCallsNobodyItIsOffInSleepAndOnAfterIt
+{
+    Machine pi;
+    pi.places = 0;
+    pi.start();
+    XCTAssertTrue(pi.pm.counts());                  // awake nothing is different
+    XCTAssert(pi.down() == Sleep::Way::alone);
+    XCTAssertFalse(pi.pm.counts());
+    pi.asleep(3600);
+    XCTAssertFalse(pi.pm.wasReset);
+    pi.up();
+    XCTAssertTrue(pi.pm.counts());
+    XCTAssertEqual(Hardware::left(pi.pm), 15999u);
+    XCTAssertEqual(pi.sleep.feeds(), 0u);
+    XCTAssertEqual(pi.sleep.leastLeft(), UINT32_MAX);
+}
+
+- (void)testItAsksAgainIfAllPlacesWereTaken
+{
+    Machine pi;
+    pi.others = 8;
+    pi.start();
+    XCTAssert(pi.down() == Sleep::Way::alone);
+    pi.asleep(100);
+    XCTAssertFalse(pi.pm.wasReset);
+    pi.up();
+    pi.others = 7;                                  // somebody has gone
+    XCTAssert(pi.down() == Sleep::Way::fed);
+    pi.asleep(100);
+    pi.up();
+    XCTAssertFalse(pi.pm.wasReset);
+    XCTAssertEqual(pi.asked, 3);
+    pi.others = 8;                                  // ours is ours now
+    XCTAssert(pi.down() == Sleep::Way::fed);
+    XCTAssertEqual(pi.asked, 3);
+}
+
+- (void)testAWatchdogThatIsOffStaysOff
+{
+    Machine pi;
+    pi.isOn = false;
+    pi.start();
+    XCTAssert(pi.down() == Sleep::Way::unwanted);
+    pi.asleep(100);
+    XCTAssertFalse(pi.pm.counts());
+    pi.up();
+    XCTAssertFalse(pi.pm.counts());
+    XCTAssertEqual(pi.asked, 0);                    // and takes nobody's place
+}
+
+- (void)testAGuardHoldsThroughTheSleep
+{
+    for (bool isOn : { true, false }) {
+        Machine pi;
+        pi.isOn = isOn;
+        pi.start();
+        pi.isHeld = true;
+        Hardware::run(pi.pm, 100);                  // shorter than what is still to come
+        XCTAssert(pi.down() == Sleep::Way::fed);
+        pi.asleep(100);
+        XCTAssertFalse(pi.pm.wasReset);
+        pi.up();
+        XCTAssertEqual(Hardware::left(pi.pm), kGuard);
+        pi.pm.pass(15.1);                           // its holder hangs
+        XCTAssertTrue(pi.pm.wasReset);
+    }
+}
+
+- (void)testAGuardThatIsTakenBackOnTheWayDownLeavesItAsItWas
+{
+    Machine pi;
+    pi.isOn = false;
+    pi.isHeld = true;
+    pi.down();
+    XCTAssert(Sleep::guard(true, pi.isHeld) == Sleep::Guard::takenBack);
+    pi.isHeld = false;
+    pi.asleep(100);
+    XCTAssertFalse(pi.pm.wasReset);
+    pi.up();
+    XCTAssertFalse(pi.pm.counts());
+    XCTAssert(Sleep::guard(true, false) == Sleep::Guard::notHeld);
+    XCTAssert(Sleep::guard(false, false) == Sleep::Guard::tryAgain);
+    XCTAssert(Sleep::guard(false, true) == Sleep::Guard::tryAgain);
+}
+
+- (void)testItIsOffWhileTheMemoryIsWrittenAndOnInTheSleepThatFollowsAFailure
+{
+    Machine pi;
+    pi.start();
+    XCTAssert(pi.down(true) == Sleep::Way::image);
+    pi.pm.pass(300);                                // the kernel writes, and calls nobody
+    XCTAssertFalse(pi.pm.wasReset);
+    pi.asleep(100);                                 // it has given up and sleeps
+    XCTAssertTrue(pi.pm.counts());
+    XCTAssertFalse(pi.pm.wasReset);
+    XCTAssertGreaterThan(pi.sleep.leastLeft(), 15900u);     // that it was off before is no near miss
+    pi.up();
+    XCTAssertEqual(Hardware::left(pi.pm), 15999u);
+
+    pi.down(true);                                  // and once more, with a hang after the failure
+    pi.asleep(1);
+    pi.pm.pass(16.1);
+    XCTAssertTrue(pi.pm.wasReset);
+}
+
+- (void)testTenSleepsCloseTogether
+{
+    Machine pi;
+    pi.start();
+    for (int i = 0; i < 10; i++) {
+        XCTAssert(pi.down() == Sleep::Way::fed);
+        XCTAssertTrue(pi.sleep.isAsleep());
+        pi.asleep(0.1);
+        XCTAssertLessThan(pi.sleep.feeds(), 5u);    // of this sleep only
+        pi.up();
+        XCTAssertFalse(pi.sleep.isAsleep());
+    }
+    XCTAssertEqual(pi.asked, 1);
+    XCTAssertFalse(pi.pm.wasReset);
+}
+
+- (void)testAwakeNobodyElseTouchesIt
+{
+    Machine pi;
+    pi.start();
+    pi.pm.writes.clear();
+    pi.sleep.feed(pi.pm);                           // a call that should not come
+    pi.up();                                        // a waking without a sleep: a guard would get longer by it
+    XCTAssertTrue(pi.pm.writes.empty());
+    XCTAssertEqual(pi.sleep.feeds(), 0u);
+
+    pi.down();
+    pi.isOn = false;                                // switched off on the way down
+    pi.asleep(20);
+    pi.up();
+    XCTAssertFalse(pi.pm.counts());
+    XCTAssertFalse(pi.pm.wasReset);
 }
 
 @end

@@ -17,13 +17,16 @@
 //
 //  While the watchdog is on, a kernel that is halted over SWD is also reset.
 //
+//  While the whole machine sleeps the kernel sets the counter back (WatchdogSleep.h). Once it is awake the pats go on.
+//
 //  The guard (GuardCalls.h): another kext arms the watchdog around a touch of hardware that may never answer, and nobody sets the counter back
 //  until it is taken back.
 //
 //  In the registry:
 //    ResetStatus         the block's RSTS when the driver started: what reset the board last
-//    LeastTimeLeft       ms that were left at the latest of all pats so far; 0 if the watchdog was found switched off
+//    LeastTimeLeft       ms that were left at the latest of all pats so far, the kernel's in sleep too; 0 if the watchdog was found switched off
 //    bcm2712-guard       true: there is a guard
+//    SetBackInSleep      how often the kernel set the counter back in the last sleep. Not there before the first
 //    RanOut              without registers only: how often a Pi would have been reset
 //
 //  Root can set GuardTest to a number of milliseconds: the guard is armed and not taken back, and a healthy board has to restart.
@@ -42,6 +45,8 @@
 #include <libkern/c++/OSSharedPtr.h>
 #include "IOWatchdog.hpp"
 #include "WatchdogChoice.h"
+#include "WatchdogHardware.h"
+#include "WatchdogSleep.h"
 
 class BroadcomBCM2712Watchdog : public IOWatchdog
 {
@@ -69,6 +74,11 @@ private:
     void noteTimeLeft(UInt32 milliseconds);
     void pat();
     void rest();
+    IOReturn fallAsleep();
+    IOReturn wakeUp();
+    static UInt32 feed(void *driver);
+    IOReturn askInSleep(bool on);
+    static bool writesImage();
     IOReturn guard(uint64_t milliseconds, void *holder);
     IOReturn guardInside(UInt32 milliseconds, void *holder);
     void tick(IOTimerEventSource *timer);
@@ -94,6 +104,7 @@ private:
     bool _on;                                       // changes on the work loop only, as do the registers and the holder
     void *_holder;                                  // the guard's; null: nobody
     bool _hasGuarded;
+    WatchdogSleep<WatchdogHardware<Registers>> _sleep;
     UInt32 _leastTimeLeft;                          // ms
 };
 

@@ -7,11 +7,12 @@
 //
 
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOUserClient.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
 #include "BroadcomBCM2712Watchdog.hpp"
 #include "GuardCalls.h"
-#include "WatchdogHardware.h"
 
 #define super IOWatchdog
 using WatchdogChoice::Way;
@@ -28,6 +29,9 @@ namespace {
 /// The PM block, by the Pi 5's device tree: the chip's 0x10_0000_0000 and the node's 0x7d200000. One page of 16 KB; the block itself is smaller
 constexpr IOPhysicalAddress kBlock = 0x107d200000;
 constexpr IOByteCount kBlockLength = 0x4000;
+
+/// XNU's names (IOPlatformExpert.h)
+constexpr const char *kSleepAction = "IOPlatformSleepAction", *kWakeAction = "IOPlatformWakeAction";
 
 /// What stands in for the registers when there are none (QEMU)
 constexpr uint32_t kControl = 0x1c, kCounter = 0x24, kTicks = 0xfffff, kTicksASecond = 65536, kChoice = 0x30, kWhole = 0x20;
@@ -101,6 +105,9 @@ bool BroadcomBCM2712Watchdog::start(IOService *provider)
     }
     publishInherited();
     setProperty(kGuardCall, true);
+    // See callPlatformFunction(). Numbers, as XNU passes over any other kind. The highest: last of all before a sleep, and first of all after it
+    setProperty(kSleepAction, static_cast<unsigned long long>(INT32_MAX), 32);
+    setProperty(kWakeAction, static_cast<unsigned long long>(INT32_MAX), 32);
     // See setProperties(). A number, since watchdogd matches on 1 and not on true.
     setProperty("IOPMUPrimary", 1, 32);
 
@@ -116,6 +123,9 @@ bool BroadcomBCM2712Watchdog::start(IOService *provider)
 
 void BroadcomBCM2712Watchdog::free()
 {
+    if (_sleep.hasPlace()) {
+        askInSleep(false);
+    }
     IOTimerEventSource *const timers[] = { _timer.get(), _standInTimer.get() };
     for (IOTimerEventSource *timer : timers) {
         if (timer != nullptr) {
@@ -211,6 +221,11 @@ void BroadcomBCM2712Watchdog::enableWatchdog()
         _on = true;
         pat();
         _timer->setTimeoutMS(kPeriod);
+        // Now, while there are places. A kernel without sleep does not know the call, and then there is nothing to say
+        IOReturn result = kIOReturnSuccess;
+        if (!_sleep.takePlace([&] { return (result = askInSleep(true)) == kIOReturnSuccess; }) && result == kIOReturnNoResources) {
+            PiBasic("the kernel has no place left to set it back in sleep; asks again before each");
+        }
         return kIOReturnSuccess;
     });
     PiBasic("on");
@@ -241,7 +256,7 @@ void BroadcomBCM2712Watchdog::extendWatchdog()
 
 void BroadcomBCM2712Watchdog::pat()
 {
-    if (_holder == nullptr) {
+    if (_holder == nullptr && !_sleep.isAsleep()) {
         static_assert(3 * kPeriod < Hardware::kLongest);     // two pats may be missed
         Hardware::run(Registers { this }, Hardware::kLongest);
     }
@@ -250,6 +265,9 @@ void BroadcomBCM2712Watchdog::pat()
 /// As it is without a guard
 void BroadcomBCM2712Watchdog::rest()
 {
+    if (_sleep.isAsleep()) {
+        return;
+    }
     if (_on) {
         Hardware::run(Registers { this }, Hardware::kLongest);
     } else {
@@ -260,7 +278,7 @@ void BroadcomBCM2712Watchdog::rest()
 /// The check comes first: if user space is stuck, it panics, and the board resets with what is left of the last pat's time. For the kernel only there is none: a panic is not the answer to a slow macOS.
 void BroadcomBCM2712Watchdog::tick(IOTimerEventSource *timer)
 {
-    if (_on) {
+    if (_on && !_sleep.isAsleep()) {
         if (_way == Way::macOSToo) {
             checkWatchdog();
         }
@@ -281,8 +299,86 @@ IOReturn BroadcomBCM2712Watchdog::callPlatformFunction(const OSSymbol *name, boo
     if (name != nullptr && name->isEqualTo(kGuardCall)) {
         return guard(reinterpret_cast<uintptr_t>(milliseconds), holder);
     }
+    // XNU calls the first once all drivers sleep, and the second before any of them wakes. Threads still run then, or run again
+    if (name != nullptr && name->isEqualTo(kSleepAction)) {
+        return fallAsleep();
+    }
+    if (name != nullptr && name->isEqualTo(kWakeAction)) {
+        return wakeUp();
+    }
     return super::callPlatformFunction(name, wait, milliseconds, holder, third, fourth);
 }
+
+// Sleep, see WatchdogSleep.h
+
+IOReturn BroadcomBCM2712Watchdog::fallAsleep()
+{
+    const bool isImage = writesImage();
+    return _workLoop->runActionBlock(^IOReturn {
+        IOReturn result = kIOReturnSuccess;
+        _timer->cancelTimeout();
+        const WatchdogSleep<Hardware>::Way way = _sleep.begin(Registers { this }, _on, _holder != nullptr, isImage, [&] { return (result = askInSleep(true)) == kIOReturnSuccess; });
+        if (_standInTimer) {
+            _standInTimer->cancelTimeout();                 // it takes locks, so nobody can set it back in sleep
+        }
+        if (way == WatchdogSleep<Hardware>::Way::alone) {
+            PiBasic("OFF in this sleep, a machine that hangs in it does not restart: the kernel does not set it back (%#x)", result);
+        } else if (way == WatchdogSleep<Hardware>::Way::image) {
+            PiBasic("off while the memory is written to the disk");
+        }
+        return kIOReturnSuccess;
+    });
+}
+
+IOReturn BroadcomBCM2712Watchdog::wakeUp()
+{
+    return _workLoop->runActionBlock(^IOReturn {
+        if (_sleep.isAsleep()) {
+            _sleep.end(Registers { this }, _on, _holder != nullptr, kGuardLongest);
+            if (_on) {
+                _timer->setTimeoutMS(kPeriod);
+            }
+            setProperty("SetBackInSleep", _sleep.feeds(), 32);
+            if (_sleep.leastLeft() != UINT32_MAX) {
+                PiDetail("set back %u times in sleep, never less than %u ms left", _sleep.feeds(), _sleep.leastLeft());
+                if (_on) {
+                    noteTimeLeft(_sleep.leastLeft());
+                }
+            }
+        }
+        return kIOReturnSuccess;
+    });
+}
+
+/// The kernel calls it every 30 ms in sleep, on one core with interrupts off, while all else stands still. 0: this does not wake the machine
+UInt32 BroadcomBCM2712Watchdog::feed(void *driver)
+{
+    BroadcomBCM2712Watchdog *const self = static_cast<BroadcomBCM2712Watchdog *>(driver);
+    if (self->_registers) {
+        self->_sleep.feed(Registers { self });
+    } else {
+        self->_sleep.count();
+    }
+    return 0;
+}
+
+/// Our function's address goes in as the compiler makes it: the kernel calls it as a plain C function
+IOReturn BroadcomBCM2712Watchdog::askInSleep(bool on)
+{
+    IOService *const platform = getPlatform();
+    return platform->callPlatformFunction("bcm2712-wake-check", false, reinterpret_cast<void *>(&BroadcomBCM2712Watchdog::feed), this,
+        reinterpret_cast<void *>(static_cast<uintptr_t>(on)), const_cast<char *>("the watchdog"));
+}
+
+/// A hibernation: the property is the kernel's own variable, which it sets before it asks anybody to sleep
+bool BroadcomBCM2712Watchdog::writesImage()
+{
+    const OSSharedPtr<OSObject> property(getPMRootDomain()->copyProperty("IOHibernateState"), OSNoRetain);      // kIOHibernateStateKey
+    const OSData *const state = OSDynamicCast(OSData, property.get());
+    return state != nullptr && state->getLength() >= sizeof(uint32_t) && *static_cast<const uint32_t *>(state->getBytesNoCopy()) != 0;
+}
+
+// The guard, inside
 
 IOReturn BroadcomBCM2712Watchdog::guard(uint64_t milliseconds, void *holder)
 {
@@ -297,6 +393,17 @@ IOReturn BroadcomBCM2712Watchdog::guardInside(UInt32 milliseconds, void *holder)
     const Registers registers { this };
     if (_holder != nullptr && _holder != holder) {
         return kIOReturnExclusiveAccess;
+    }
+    if (_sleep.isAsleep()) {
+        switch (WatchdogSleep<Hardware>::guard(milliseconds == 0, _holder != nullptr)) {
+        case WatchdogSleep<Hardware>::Guard::tryAgain:
+            return kIOReturnExclusiveAccess;
+        case WatchdogSleep<Hardware>::Guard::notHeld:
+            return kIOReturnNotOpen;
+        case WatchdogSleep<Hardware>::Guard::takenBack:
+            _holder = nullptr;
+            return kIOReturnSuccess;
+        }
     }
     if (milliseconds == 0) {
         if (_holder == nullptr) {

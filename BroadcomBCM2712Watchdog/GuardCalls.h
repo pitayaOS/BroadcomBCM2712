@@ -14,10 +14,10 @@
 //      holder          any address of the caller's own, not null. There is one holder at a time
 //
 //  Nobody sets the counter back meanwhile, the driver itself neither: if the thread hangs, the board restarts. It works with wdt=-1, too. Not
-//  from an interrupt, as the call may sleep.
+//  from an interrupt, as the call may sleep. Who has it when the whole machine falls asleep has it for kGuardLongest from the waking on.
 //
 //      kIOReturnSuccess            armed, or taken back
-//      kIOReturnExclusiveAccess    somebody else has it: try again
+//      kIOReturnExclusiveAccess    somebody else has it, or the machine is about to sleep: try again
 //      kIOReturnNotOpen            nothing to take back
 //      kIOReturnBadArgument        too long, or no holder
 //      kIOReturnDeviceError        the hardware does not read back as it was set: do not touch anything. If it was to be taken back: try again, or the board restarts

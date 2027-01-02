@@ -75,7 +75,7 @@ With a macOS that runs go one step at a time. For each, make `macos.img` anew, c
 | `hevc=decoder`, `iommu=decoder` | Nothing that the drivers do not do by themselves, if the device tree names the chip, see [HEVC](BroadcomBCM2712HEVC.md) |
 | `amfi_get_out_of_my_way=1`, `amfi_allow_any_signature=1` | macOS does not check programs' signatures, see "Security". The installed macOS does not get these two if `pack.py` is given a list of trusted programs, `--trust-cache=<file>` |
 | `bcm2712-full-clocks=1` | Nothing that the driver does not do by itself, see [Clocks](BroadcomBCM2712Clocks.md) |
-| `wdt=-1`, `-wdt-no-iokit` | The watchdog is off: a kernel that hangs stays as it is until you pull the plug. To have the board restart by itself then, leave out both `wdt=-1` and `-wdt-no-iokit`: the second alone has macOS watched, too, and a healthy system may panic. The first also switches off some of the kernel's own time limits, see [Watchdog](BroadcomBCM2712Watchdog.md) |
+| `wdt=-1`, `-wdt-no-iokit`, only for Recovery and while an update installs itself | The watchdog is off there: a kernel that hangs stays as it is until you pull the plug. In macOS itself the board restarts by itself then. If your loader gives the two to macOS as well, leave out both `wdt=-1` and `-wdt-no-iokit`: the second alone has macOS watched, too, and a healthy system may panic. The first also switches off some of the kernel's own time limits, see [Watchdog](BroadcomBCM2712Watchdog.md) |
 | `bcm2712-display-dark=0`, only for Recovery | The last picture stays when macOS switches the display off, see [Display](BroadcomBCM2712Display.md#boot-arguments) |
 
 The arguments on the drivers' pages are for switching something off, for the log, or for tests. The ones that somebody may want:
