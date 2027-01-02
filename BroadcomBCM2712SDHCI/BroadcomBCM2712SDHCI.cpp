@@ -39,16 +39,18 @@ constexpr uint32_t kInserted = 0x40, kRemoved = 0x80;   ///< In kHostStatus: a c
 constexpr uint32_t kWriteAtEnd = 2050000;               ///< Microseconds for what is under way when the system ends
 constexpr uint32_t kEnd = 3000;                         ///< Milliseconds for all of the end
 constexpr uint64_t kEject = 2500000;                    ///< Microseconds for a card that is ejected. It has confirmed all writes before; so this is only for one that is busy by itself
+constexpr uint64_t kDown = 4250000;                     ///< Microseconds for what is under way when the machine goes to sleep. What ends it then may take some tenths of a second more
+constexpr uint32_t kDownAtMost = 4900;                  ///< Milliseconds that setPowerState() waits for that
 constexpr const char *kMark = "BroadcomBCM2712SDHCI started";   ///< On the node, from the first start in this run of macOS on
 constexpr const char *kGivenUp = "ModesGivenUp";         ///< In the registry: what the log says of them
+constexpr const char *kWakes = "Wakes";                 ///< In the registry: how often the machine woke with a card that was served before the sleep,
+constexpr const char *kSameCard = "Same Card After Wake";       ///< and how often the card has answered then
 constexpr const char *kInstaller = "AppleNANDStatus";   ///< macOS's installer waits until a service says "Ready" here
 
-/// Off, and on. In the second one the system does not go to sleep.
-/// Off, that is, the machine sleeps; on; on, and the machine is not to sleep, since there is a card in the slot
-enum : unsigned long { kSleeps, kAwake, kKeepsAwake };
+/// Off, that is, the machine sleeps; and on. Neither keeps it from going to sleep, whatever is in the slot.
+enum : unsigned long { kSleeps, kAwake };
 IOPMPowerState powerStates[] = { { kIOPMPowerStateVersion1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-    { kIOPMPowerStateVersion1, kIOPMPowerOn | kIOPMDeviceUsable, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 },
-    { kIOPMPowerStateVersion1, kIOPMPowerOn | kIOPMDeviceUsable | kIOPMPreventSystemSleep, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 } };
+    { kIOPMPowerStateVersion1, kIOPMPowerOn | kIOPMDeviceUsable, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 } };
 
 const char *name(SD::Found found)
 {
@@ -141,6 +143,8 @@ const char *name(SD::Loss loss)
     case SD::Loss::otherCard: return "ANOTHER CARD is in the slot";
     case SD::Loss::neverEnds: return "it answers, but its transfers do not end";
     case SD::Loss::hostHangs: return "the host does not come out of its reset, so nothing is done with it any more";
+    case SD::Loss::outAsleep: return "after the sleep it does not answer at its address, so it was without power";
+    case SD::Loss::powerGone: return "after the sleep the host is not as it was left, so nobody knows whether the card was out";
     }
     return "?";
 }
@@ -209,6 +213,10 @@ bool BroadcomBCM2712SDHCI::setUp(IOService *provider)
         LOG("no disk: no memory for its properties");
         return false;
     }
+    if (!setProperty(kWakes, 0ull, 64) || !setProperty(kSameCard, 0ull, 64)) {
+        LOG("no disk: no memory for its properties");
+        return false;
+    }
     const bool started = !again && SD::startedFromCard();
     _cards = SD::whichCards(SD::property(provider, "cards"));
     if (!_host.hardware.prepare(provider)) { return false; }
@@ -246,13 +254,12 @@ bool BroadcomBCM2712SDHCI::setUp(IOService *provider)
     }
     thread_deallocate(thread);
 
-    // From here on macOS says when it ends, and with a card in the slot it does not go to sleep.
+    // From here on macOS says when it ends, and when the machine sleeps and wakes.
     PMinit();
     provider->joinPMtree(this);
-    registerPowerDriver(this, powerStates, 3);
-    IOLockLock(_lock);
+    registerPowerDriver(this, powerStates, 2);
     _power = true;
-    IOLockUnlock(_lock);
+    changePowerStateTo(kAwake);
     if (!arrange(false)) { return false; }
     if (found == SD::Found::card) { logCard(true); } else { LOG("no disk yet: %s. A card that is put in shows by itself, if the slot says so", name(found)); }
     // From here on macOS may read and write.
@@ -278,10 +285,12 @@ void BroadcomBCM2712SDHCI::takeCard(bool started)
     const SD::Range range = SD::mayBeWritten(card, _cards, SD::isD0(), SD::property(_provider, "only-card"), SD::property(_provider, "write-range"));
     if (range.count) { _host.allowWrites(range); }
     about.writable = _host.writable();
+    _host.remember();
 
     IOLockLock(_lock);
     _about = about;
     _takesNone = _ejecting = false;
+    _afterSleep = false;
     __atomic_store_n(&_served, about.number, __ATOMIC_RELEASE);
     IOLockUnlock(_lock);
 }
@@ -346,13 +355,8 @@ uint32_t BroadcomBCM2712SDHCI::allowedModes(IOService *provider)
 /// Undoes what setUp() has done, as far as it came. Each request that was taken has its completion before this returns, and the card is left as after power-on.
 void BroadcomBCM2712SDHCI::tearDown(IOService *provider)
 {
-    IOLockLock(_order);
-    IOLockLock(_lock);
-    const bool power = _power;
+    if (_power) { PMstop(); }                           // returns when setPowerState() does not run any more
     _power = false;
-    IOLockUnlock(_lock);
-    if (power) { PMstop(); }                            // returns when setPowerState() does not run any more
-    IOLockUnlock(_order);
 
     end();
     IOLockLock(_lock);
@@ -418,21 +422,40 @@ void BroadcomBCM2712SDHCI::systemWillShutdown(IOOptionBits specifier)
     super::systemWillShutdown(specifier);               // says that we are through
 }
 
-/// The machine is not to sleep while there is a card; it does all the same when it gets too hot. Then no piece may be under way. Waits for the one that is, and for no other.
+/// Going down it waits until nothing is under way, and for no request that waits; and not for ever. Coming up it waits for nothing: the slot's thread does the rest, before the next piece.
 IOReturn BroadcomBCM2712SDHCI::setPowerState(unsigned long state, IOService *)
 {
+    bool late = false;
     IOLockLock(_lock);
-    _sleeping = state == kSleeps;
-    if (_sleeping) {
-        while (_threadRuns && !_ending && _sleeping && !_parked) {
-            IOLockWakeup(_lock, &_first, true);
-            IOLockSleep(_lock, &_parked, THREAD_UNINT);
+    if (state == kSleeps) {
+        uint64_t deadline;
+        clock_interval_to_deadline(kDownAtMost, kMillisecondScale, &deadline);
+        const bool again = _sleeping;
+        _sleeping = _sleepDue = true;
+        _restBy = _host.hardware.now() + kDown;
+        _host.sleepBy(_restBy);
+        __atomic_store_n(&_hurry, 1, __ATOMIC_RELEASE);
+        thread_wakeup(&_interrupted);
+        IOLockWakeup(_lock, &_first, true);
+        while (_threadRuns && !_ending && _sleeping && !_parked && !late) { late = IOLockSleepDeadline(_lock, &_parked, deadline, THREAD_UNINT) == THREAD_TIMED_OUT && !_parked; }
+        late = late && !_ending && _threadRuns && !_saidLate;
+        _saidLate |= late;
+        _missed |= _threadRuns && !_parked;
+        if (!again) {
+            _downAt = _host.hardware.now();
+            _servedThen = _served;
         }
     } else {
+        if (_sleeping) {
+            _slept += _host.hardware.now() - _downAt;
+            _wakes += _servedThen != 0;
+        }
+        _sleeping = false;
         IOLockWakeup(_lock, &_parked, false);
         IOLockWakeup(_lock, &_first, true);
     }
     IOLockUnlock(_lock);
+    if (late) { LOG("the machine goes to sleep, and the slot is not at rest after %u ms", kDownAtMost); }
     return kIOPMAckImplied;
 }
 
@@ -552,14 +575,15 @@ void BroadcomBCM2712SDHCI::serve()
     _thread = current_thread();
     for (;;) {
         Record *record = _first;
-        if (_sleeping && !_ending) {                        // before the next request, or the machine would wait for all that macOS wants
+        // While a card is being ejected, what macOS has sent before is still done.
+        const IOReturn why = _refusal != kIOReturnSuccess ? _refusal : record && record->card != _served ? kIOReturnNoMedia : kIOReturnSuccess;
+        const bool ends = record && why != kIOReturnSuccess;    // that needs no hardware, so the machine only sleeps before it if the time is over
+        if (_sleepDue && (!ends || _host.hardware.now() >= _restBy)) {                                    // before the next request, or the machine would wait for all that macOS wants
             IOLockUnlock(_lock);
-            park();
+            park(nullptr);
         } else if (record) {
             _first = record->next;
             if (!_first) { _last = nullptr; }
-            // While a card is being ejected, what macOS has sent before is still done.
-            const IOReturn why = _refusal != kIOReturnSuccess ? _refusal : record->card != _served ? kIOReturnNoMedia : kIOReturnSuccess;
             IOLockUnlock(_lock);
             finish(record, why != kIOReturnSuccess ? why : transfer(*record));
         } else if (_ending && !_left) {
@@ -577,9 +601,9 @@ void BroadcomBCM2712SDHCI::serve()
         } else {
             const bool serves = _served != 0;
             uint64_t deadline;
-            // One that was ejected may be taken out and put in again within a moment.
-            clock_interval_to_deadline(serves ? kLook : _tries || _slot.waits() ? kLookAtNew : _numbers && _slot.mayHaveCard() ? kGlance : kLookAtEmpty, kMillisecondScale, &deadline);
-            if (IOLockSleepDeadline(_lock, &_first, deadline, THREAD_UNINT) != THREAD_TIMED_OUT || _first || _ending || _sleeping || _ejecting) { continue; }
+            // One that was ejected, or that is no use, may be exchanged within a moment.
+            clock_interval_to_deadline(serves ? kLook : _tries || _slot.waits() ? kLookAtNew : _slot.mayHaveCard() ? kGlance : kLookAtEmpty, kMillisecondScale, &deadline);
+            if (IOLockSleepDeadline(_lock, &_first, deadline, THREAD_UNINT) != THREAD_TIMED_OUT || _first || _ending || _sleepDue || _ejecting) { continue; }
             IOLockUnlock(_lock);
             if (serves) {
                 // A card that was pulled out and put back, perhaps with other contents, is noticed by this, also if nobody wants anything of it.
@@ -598,20 +622,42 @@ void BroadcomBCM2712SDHCI::serve()
     IOLockUnlock(_lock);
 }
 
-/// The machine sleeps. Afterwards card and host may have been without power.
-void BroadcomBCM2712SDHCI::park()
+/// The machine goes to sleep, or has slept without this thread having seen it. Comes back when it is awake and the card has said whether it was out; or when the next sleep or the end
+/// comes before that. `open`: a request that is not over; its piece was put off, or there are more to come.
+void BroadcomBCM2712SDHCI::park(Record *open)
 {
     IOLockLock(_lock);
-    bool slept = false;
+    const bool missed = _missed;
+    IOLockUnlock(_lock);
+    const bool late = _host.rests(missed);
+    IOLockLock(_lock);
+    const bool says = late && !_saidLate && !_ending;
+    _saidLate |= says;
+    IOLockUnlock(_lock);
+    if (says) { LOG("the machine goes to sleep, and after %u ms the card or the host is not through with what it was doing. That is done again after the sleep", uint32_t(kDown / 1000)); }
+
+    IOLockLock(_lock);
     while (_sleeping && !_ending) {
-        _parked = slept = true;
+        _parked = true;
         IOLockWakeup(_lock, &_parked, false);
         IOLockSleep(_lock, &_first, THREAD_UNINT);
     }
-    _parked = false;
+    _parked = _sleepDue = _saidLate = _missed = false;
     IOLockWakeup(_lock, &_parked, false);
+    _host.awake(_slept, open);                          // with the lock held, for setPowerState() may come with the next sleep
+    _slept = 0;
+    const bool asks = _served && (open || !_ending);    // at the end leave() asks
     IOLockUnlock(_lock);
-    if (slept && _served) { _host.forget(); }
+    if (asks) {
+        tellLater();                                    // the count of wakes does not wait for the answer
+        if (_host.ask() == SD::Status::ok) {
+            IOLockLock(_lock);
+            _sameCard++;
+            IOLockUnlock(_lock);
+            tellLater();
+        }
+        logChanges();
+    }
 }
 
 /// Brings the card to where a card is after power-on, at 3.3 V, and the host to rest. Also if there is no card any more: then the slot is ready for the next one.
@@ -620,10 +666,10 @@ bool BroadcomBCM2712SDHCI::rest(uint64_t until)
     const bool atRest = _host.leave(until);
     _wasReset = true;
     const SD::Left &left = _host.left();
-    // Of a slot without a card only what is not as it should be is worth a line.
-    if (!atRest && (_served || left.low || left.mayStore)) {
+    // Of a slot without a card only what is not as it should be is worth a line; and not after a sleep, for then the card that is in it is looked for, however it was left.
+    if (!atRest && (_served || ((left.low || left.mayStore) && !_afterSleep))) {
         LOG("the card is left at %s, %s: %s", left.low ? "1.8 V" : "3.3 V", left.powerAnew ? "its power was cut and is back" : "its power was not cut",
-            left.mayStore ? "it may still be storing" : left.loss != SD::Loss::none ? name(left.loss) : left.asNew ? "all is well" : "it did not answer, or did not say that it is done");
+            left.mayStore ? "it may still be storing" : left.wentOut && left.loss == SD::Loss::none ? "it was taken out" : left.loss != SD::Loss::none ? name(left.loss) : left.asNew ? "all is well" : "it did not answer, or did not say that it is done");
     }
     return atRest;
 }
@@ -642,16 +688,21 @@ void BroadcomBCM2712SDHCI::leave(uint64_t until)
 /// macOS has let go of the card, and nothing waits any more. It is left like at the end of the system. From then on nobody asks it anything, so it can be taken out without a word.
 void BroadcomBCM2712SDHCI::ejectNow()
 {
-    const bool well = rest(_host.hardware.now() + kEject);
+    const bool well = rest(_host.hardware.now() + kEject), wentOut = _host.left().wentOut;
     IOLockLock(_lock);
-    _ejected = _served;
-    _ejectedWell = well;
+    if (wentOut) {                                      // before anybody has asked it: then it is lost and not ejected, and there may be another one in the slot already
+        goes(_served);
+    } else {
+        _ejected = _served;
+        _ejectedWell = well;
+    }
     _ejecting = false;
     __atomic_store_n(&_served, 0, __ATOMIC_RELEASE);
     IOLockWakeup(_lock, &_called, false);
     IOLockWakeup(_lock, &_served, false);
     IOLockUnlock(_lock);
-    tellLater();                                        // the machine may sleep now
+    tellLater();
+    if (wentOut && _mayCome) { _tries = kTries; }
 }
 
 /// SD::Host has given the card up. All that waits for it ends with "no media", and the slot is made ready for the next one.
@@ -668,9 +719,10 @@ void BroadcomBCM2712SDHCI::lost()
     tellLater();
     if (loss == SD::Loss::hostHangs) { _mayCome = false; }
     if (!_mayCome) { return; }
+    _afterSleep = loss == SD::Loss::outAsleep || loss == SD::Loss::powerGone;
     rest(_host.hardware.now() + kEject);
     // If it was exchanged quickly, the next one is in the slot already and nobody will see it come. Another card has even said who it is.
-    _tries = loss == SD::Loss::wasOut || loss == SD::Loss::otherCard ? kTries : 0;
+    _tries = loss == SD::Loss::wasOut || loss == SD::Loss::otherCard || _afterSleep ? kTries : 0;
 }
 
 /// Whether a card has come or gone. Costs a look at a few registers. If neither the host nor the pin follows the slot, nothing ever comes of it.
@@ -708,6 +760,7 @@ void BroadcomBCM2712SDHCI::lookAtSlot()
     if (_slot.hasCome()) {
         _slot.take();
         _tries = kTries;
+        _afterSleep = false;
     }
     // Not before macOS is through with the one before: people may be fast.
     if (_tries && _mayCome && !__atomic_load_n(&_telling, __ATOMIC_ACQUIRE)) {
@@ -720,13 +773,14 @@ void BroadcomBCM2712SDHCI::lookAtSlot()
 void BroadcomBCM2712SDHCI::findNext()
 {
     IOLockLock(_lock);
-    const bool stops = _ending || _sleeping;
-    goes(_ejected);                                     // it cannot be that one any more
+    const bool sleeps = _sleepDue, stops = _ending || sleeps, news = goes(_ejected);     // it cannot be that one any more
     IOLockUnlock(_lock);
+    if (news) { tellLater(); }                          // whatever comes of the search, the object of that one can go
+    if (sleeps) { _tries++; }
     if (stops) { return; }
     _notes = _stepsDown = _returns = 0;
     _heardRead = false;
-    const SD::Found found = _host.identify();           // the end of the system cuts it short
+    const SD::Found found = _host.identify();           // the end of the system cuts it short, and so does a sleep
     if (found == SD::Found::card) {
         _tries = 0;
         logGivenUp(true);
@@ -736,11 +790,15 @@ void BroadcomBCM2712SDHCI::findNext()
         return;
     }
     rest(_host.hardware.now() + kEject);
+    if (_host.goesDown()) {                             // that was no search: it begins anew afterwards
+        _tries++;
+        return;
+    }
     if (found == SD::Found::hostDoesNotReset) { _mayCome = false; }
     if (!_tries || !_mayCome) {
         _tries = 0;
         logGivenUp(true);
-        LOG("something was put into the slot, but there is no disk: %s", name(found));
+        if (!_afterSleep || found != SD::Found::noCard) { LOG("something was put into the slot, but there is no disk: %s", name(found)); }      // else the line about the card that is gone has said it
     }
 }
 
@@ -749,6 +807,7 @@ void BroadcomBCM2712SDHCI::finish(Record *record, IOReturn result)
 {
     IOStorageCompletion completion = record->completion;
     const uint64_t bytes = record->done * SD::kBlockSize;
+    _host.remember();                                   // macOS may hold this thread up in there, and the machine sleeps meanwhile
     record->memory->complete();
     record->memory->release();
     giveBack(record);
@@ -771,8 +830,10 @@ IOReturn BroadcomBCM2712SDHCI::transfer(Record &record)
         const bool over = _host.end(record, result);
         logChanges();
 
+        // Of a piece that only the sleep has put off there is nothing to say here. If the time for it was over, park() says so.
+        const bool quiet = _host.isPutOff() && (result == SD::Status::ok || result == SD::Status::busy || _host.patience() == 0);
         if (record.done == done) {
-            logFailure(record, record.block + done, count, result, hostStatus);
+            if (!quiet) { logFailure(record, record.block + done, count, result, hostStatus); }
         } else if (!_heardRead && !record.write) {
             _heardRead = true;
             LOG("the card at the end of the first read: 0x%08x", _host.cardStatus());
@@ -786,11 +847,22 @@ IOReturn BroadcomBCM2712SDHCI::transfer(Record &record)
             if (ending && record.write) { LOG("the end came before the card had stored a write: %llu blocks from %llu on are lost", record.count - record.done, record.block + record.done); }
             return record.write && _host.takesNoWrites() ? kIOReturnNotWritable : kIOReturnIOError;
         }
-        IOLockLock(_lock);
-        const bool sleeping = _sleeping;
-        IOLockUnlock(_lock);
-        if (sleeping) { park(); }
+        while (_host.loss() == SD::Loss::none && sleepIsDue()) { park(&record); }
+        if (_host.loss() != SD::Loss::none) { return kIOReturnNoMedia; }
+        if (_host.owes()) {                             // the end has come before the card has answered
+            _host.drop();
+            if (record.write) { LOG("the end came before the card had stored a write: %llu blocks from %llu on are lost", record.count - record.done, record.block + record.done); }
+            return kIOReturnIOError;
+        }
     }
+}
+
+bool BroadcomBCM2712SDHCI::sleepIsDue()
+{
+    IOLockLock(_lock);
+    const bool due = _sleepDue;
+    IOLockUnlock(_lock);
+    return due;
 }
 
 /// Each mode that was tried and given up, or that had worked and is given up now: one line in the log for each, and the same words in the registry. `anew`: this is another card, and
@@ -890,14 +962,16 @@ bool BroadcomBCM2712SDHCI::arrange(bool shows)
     BroadcomBCM2712SDCard::About about;
     IOLockLock(_order);
     IOLockLock(_lock);
-    const bool modes = _tellsModes, power = _power, readOnly = _takesNone, ending = _ending;
-    const uint32_t served = _served, gone = _gone, count = _listed;
+    const bool modes = _tellsModes, readOnly = _takesNone, ending = _ending;
+    const uint32_t served = _served, gone = _gone, count = _listed, wakes = _wakes, sameCard = _sameCard;
     _tellsModes = false;
     about = _about;
     for (uint32_t i = 0; modes && i < count; i++) { list[i] = _list[i]; }
     IOLockUnlock(_lock);
 
     if (modes) { publish(list, count); }
+    if (wakes != _toldWakes && setProperty(kWakes, wakes, 64)) { _toldWakes = wakes; }
+    if (sameCard != _toldSame && setProperty(kSameCard, sameCard, 64)) { _toldSame = sameCard; }
     if (_card && (_card->number() <= gone || (served && _card->number() != served))) {
         if (_card->isStartCard()) {                     // macOS may have been started from it. Its object stays, as a disk without a medium
             _card->tellGone();
@@ -925,11 +999,6 @@ bool BroadcomBCM2712SDHCI::arrange(bool shows)
         }
     }
     if (_card && _card->number() == served && readOnly) { _card->tellReadOnly(); }
-    const unsigned long wanted = served ? kKeepsAwake : kAwake;
-    if (power && wanted != _wanted) {
-        _wanted = wanted;
-        changePowerStateTo(wanted);
-    }
     IOLockUnlock(_order);
     return good;
 }

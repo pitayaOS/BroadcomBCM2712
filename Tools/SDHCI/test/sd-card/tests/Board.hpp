@@ -36,7 +36,7 @@ struct Board {
     IOBufferMemoryDescriptor *buffer = nullptr;
     uint64_t bufferAt = SDModel::kAddress;
     IOMemoryDescriptor *mapped = nullptr;                   ///< whose memory is ready for DMA
-    std::atomic<bool> deaf { false };                       ///< No interrupt arrives
+    std::atomic<bool> deaf { false };                       ///< No interrupt arrives: also while the machine sleeps
     std::atomic<int> lose { 0 };                            ///< So many ends arrive without one
     std::atomic<uint64_t> late { 0 };                       ///< By so much, in nanoseconds of the kernel's
     std::atomic<unsigned> noise { 0 };                      ///< Interrupts that belong to nothing: so many each time that all threads wait, before time goes on. However busy the Mac is, they come

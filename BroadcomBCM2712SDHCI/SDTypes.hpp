@@ -44,6 +44,8 @@ enum class Loss : uint32_t {
     otherCard,          ///< After its power was cut there was another one
     neverEnds,          ///< It answers, but its transfers do not end
     hostHangs,          ///< It is the host: it does not come out of its reset, so nobody knows whether it still moves data
+    outAsleep,          ///< After a sleep it did not answer at its address: so it was without power, and may have been changed elsewhere, also if it is the same one
+    powerGone,          ///< After a sleep the host was not as it was left: so nobody knows whether the card was out
 };
 
 enum class Found : uint32_t {
@@ -63,6 +65,7 @@ struct Left {
     bool low = false;                               ///< Its lines are still at 1.8 V, and it has kept its power
     bool powerAnew = false;                         ///< Its power was cut and is back, and it was told nothing since. false: it has kept it
     bool mayStore = false;                          ///< It may still be storing a write of ours
+    bool wentOut = false;                           ///< It did not answer, and the slot was seen empty since it last did: whatever is in there now is another card, or the same one once more
     Loss loss = Loss::none;                         ///< Whether it had counted as gone, or the host hangs
 };
 

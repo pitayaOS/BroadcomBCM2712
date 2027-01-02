@@ -635,6 +635,30 @@ TEST(how_a_card_is_left)
     }
 }
 
+/// Whether a card was taken out before it was left: only one that does not answer can have been, whatever the switch has said for a moment.
+TEST(left_after_it_was_taken_out)
+{
+    for (uint32_t modes : kBoth) {
+        for (bool pin : { false, true }) {
+            for (int way = 0; way < 5; way++) {             // well; silent; out; out and another one in; a contact that bounced, and the card is still there
+                Slot pi(modes);
+                SDModel &model = pi.model;
+                model.pinFollows = pin;
+                model.detects = !pin;
+                CHECK(pi.one(true, 5, 5));
+                if (way == 1) { model.silentFrom = 0; model.silentUntil = ~0ull; }
+                if (way == 2 || way == 3) { model.pull(); }
+                if (way == 3) { pi.host.watchSwitch(); model.put(0x7777, 1); }
+                if (way == 4) { model.sayRemoved(); }
+                pi.host.leave(pi.host.hardware.now() + 2500000);
+                CHECK(pi.host.left().wentOut == (way == 2 || way == 3) && !model.low() && model.written.size() == (way == 3 ? 0u : 5u));
+                pi.longest = 0;
+                clean(pi, __LINE__);
+            }
+        }
+    }
+}
+
 /// A card that says that it stores is not cut off, however short the time: also not one that counts as gone because it never ends. Once it says that it is done, it is.
 TEST(left_while_it_says_that_it_stores)
 {
@@ -1986,6 +2010,148 @@ TEST(after_a_sleep)
             if (what == 2) { CHECK(pi.model.written.empty() && pi.loss() != Loss::none); }
             SOUND(pi);
         }
+    }
+}
+
+/// The machine sleeps for `time`, as the driver has it: nothing is under way.
+template <class During> static Status slept(Slot &pi, uint64_t time, During during)
+{
+    const uint64_t before = pi.model.now;
+    pi.host.sleepBy(pi.host.hardware.now() + 4 * kSecond);
+    CHECK(!pi.host.rests() && pi.host.owes());
+    during();
+    pi.model.advance(time);
+    pi.host.awake(pi.model.now - before);
+    return pi.host.ask();
+}
+static Status slept(Slot &pi, uint64_t time = 1000 * kSecond) { return slept(pi, time, [] {}); }
+
+/// All is well: one question, nothing written to the host beside it, no cut of the power, the same mode, and the next request goes on at once. In every mode.
+TEST(one_question_after_a_sleep)
+{
+    for (uint32_t modes : { only(Mode::defaultSpeed), kSlowModes, only(Mode::SDR25), only(Mode::DDR50), only(Mode::SDR50), kAllModes }) {
+        Slot pi(modes);
+        pi.model.tunedFor = 16 * kSecond;
+        CHECK(pi.one(true, 5, 100));
+        const Mode mode = pi.host.card().mode;
+        const unsigned cuts = pi.model.cuts;
+        for (int i = 0; i < 20; i++) {
+            pi.model.commands.clear();
+            pi.model.trace.clear();
+            CHECK(slept(pi) == Status::ok && pi.loss() == Loss::none && !pi.host.owes());
+            CHECK(pi.model.commands.size() == 1 && pi.sent(13) == 1);
+            CHECK(std::count_if(pi.model.trace.begin(), pi.model.trace.end(), [](auto &e) { return e.kind == 'p' || (e.kind == 'w' && e.a != 0x08 && e.a != 0x0c && e.a != 0x30); }) == 0);
+            if (i % 4 == 0) { CHECK(pi.one(i % 8 != 0, 5, 100)); }
+        }
+        CHECK(pi.model.cuts == cuts && pi.host.card().mode == mode && pi.host.stepsDown() == 0 && pi.bad == 0);
+        SOUND(pi);
+    }
+}
+
+/// Each register that says whether the host is as it was left, by itself; and the card would answer. The bit for the card's power and the clock the host may take back: that says nothing.
+TEST(the_host_is_not_as_it_was_left)
+{
+    for (uint32_t modes : kBoth) {
+        struct { uint32_t offset, bits; bool same; } cases[] = { { 0x28, 2, false }, { 0x28, 0x10, false }, { 0x28, 0xe00, false }, { 0x2c, 0x40, false }, { 0x2c, 0x20000, false }, { 0x34, 2, false },
+            { 0x3c, 1u << 19, false }, { 0x3c, 1u << 16, false }, { 0x444, 1, false }, { 0x5ac, 1, false }, { 0x28, 0x100, true }, { 0x2c, 4, true }, { 0x2c, 1, true }, { 0, 0, true } };
+        for (auto &c : cases) {
+            Slot pi(modes);
+            CHECK(pi.one(true, 5, 5));
+            const unsigned cuts = pi.model.cuts;
+            const Status result = slept(pi, kSecond, [&] { pi.host.hardware.seen = [&](uint32_t offset, uint32_t value) { return offset == c.offset && c.bits && pi.host.owes() ? value ^ c.bits : value; }; pi.model.commands.clear(); });
+            CHECK(c.same ? result == Status::ok && pi.loss() == Loss::none : result == Status::refused && pi.loss() == Loss::powerGone && pi.sent(13) == 0);
+            CHECK(pi.model.cuts == cuts && pi.one(true, 5, 5) == c.same && pi.one(false, 5, 5) == c.same);
+            SOUND(pi);
+        }
+        for (uint32_t pin : { 0x10u, 8u }) {                // the slot's power, and the voltage of its lines
+            if (pin == 8 && modes == kAllModes) { continue; }
+            Slot pi(modes);
+            CHECK(slept(pi, kSecond, [&] { pi.model.writePins(pi.model.readPins() ^ pin); }) == Status::refused && pi.loss() == Loss::powerGone);
+        }
+    }
+}
+
+/// A bit of a register that reads 0, or 1, whatever was written to it, for each bit that is compared: that is how the host was left, and no sign that it had no power. One that had none is
+/// still known.
+TEST(bits_that_always_read_the_same)
+{
+    const std::pair<uint32_t, uint32_t> compared[] = { { 0x28, 0xfeff }, { 0x2c, 0xffff8 }, { 0x34, ~0u }, { 0x3c, 1u << 19 | 7 << 16 }, { 0x444, 3 }, { 0x5ac, 1u << 31 | 1 } };
+    unsigned tried = 0;
+    for (uint32_t modes : { kSlowModes, only(Mode::DDR50) | kSlowModes, kAllModes }) for (auto [offset, bits] : compared) for (uint32_t bit = 0; bit < 32; bit++) for (bool high : { false, true }) {
+        if (!(bits >> bit & 1)) { continue; }
+        Slot pi(only(Mode::defaultSpeed));
+        pi.model.wiredAt = offset;
+        pi.model.wiredBits = 1u << bit;
+        pi.model.wiredHigh = high;
+        pi.host.allowModes(modes);
+        CHECK(pi.start() && pi.one(true, 5, 100));
+        const unsigned cuts = pi.model.cuts;
+        for (int i = 0; i < 10; i++) { CHECK(slept(pi) == Status::ok && pi.model.cuts == cuts); if (i % 3 == 0) { CHECK(pi.one(i % 2, 5, 100)); } }
+        CHECK(slept(pi, kSecond, [&] { pi.model.loseHost(); }) == Status::refused && pi.loss() == Loss::powerGone);
+        if (!pi.model.violations.empty()) { printf("  register %x bit %u reads %d: ", offset, bit, high); }
+        SOUND(pi);
+        tried++;
+    }
+    CHECK(tried == 3 * 2 * (15 + 17 + 32 + 4 + 2 + 2));
+}
+
+/// Before the answer nothing is begun, whoever asks for it; and the time of a request stands still, for the sleep and for the question.
+TEST(nothing_before_the_answer)
+{
+    for (uint32_t modes : kBoth) {
+        Slot pi(modes);
+        pi.host.hardware.at = 0;
+        Request request { .block = 5, .count = 2000, .write = true };
+        CHECK(!pi.piece(request) && request.done == 1024);
+        for (int i = 0; i < 20; i++) {
+            pi.host.sleepBy(pi.host.hardware.now() + 4 * kSecond);
+            const uint32_t tries = request.tries;
+            pi.model.commands.clear();
+            CHECK(!pi.piece(request) && pi.host.isPutOff() && request.tries == tries && pi.model.commands.empty());
+            pi.host.rests();
+            pi.model.advance(3600 * kSecond);
+            pi.host.awake(3600 * kSecond, &request);
+            CHECK(!pi.piece(request) && pi.host.isPutOff() && pi.model.commands.empty());       // the card has not been asked yet
+            pi.model.silentFrom = pi.model.now;
+            pi.model.silentUntil = pi.model.now + 9 * kSecond;
+            CHECK(pi.host.ask() == Status::ok && pi.loss() == Loss::none);
+        }
+        CHECK(pi.sent(25) == 0 && pi.run(request) && pi.holds(0, 5, 2000));
+        SOUND(pi);
+    }
+}
+
+/// The sleep comes at every moment of a request, of bringing a card back and of a step down, and each time the limit is over soon: no wait goes past it by more than the resets and the cut
+/// of the power that were under way, and afterwards the request ends well, or the card was without power and counts as out.
+TEST(the_time_before_a_sleep_is_over_anywhere)
+{
+    for (uint32_t modes : { kSlowModes, only(Mode::DDR50) | kSlowModes, kAllModes }) for (int what = 0; what < 5; what++) for (uint64_t after = 0; after < 2600000; after += after < 3000 ? 97 : after < 30000 ? 1999 : 79999) {
+        Slot pi(modes);
+        if (what == 1) { pi.model.storesFor = 800000; }
+        if (what == 2) { pi.model.silentFrom = pi.model.now; pi.model.silentUntil = pi.model.now + 2500000; }
+        if (what == 3) { const uint32_t f = pi.model.function(); pi.model.damages = [&pi, f](int, uint32_t function, uint32_t mhz) { return function == f && mhz > 250 && pi.model.now > 0; }; }
+        if (what == 4) { pi.model.neverEnds = 18; }
+        pi.host.hardware.at = 0;
+        const unsigned cuts = pi.model.cuts;
+        Request request { .block = 5, .count = 700, .write = what != 4 };
+        const uint64_t from = pi.model.now + after, by = from + 30000;
+        // It comes while the class itself waits or reads a register.
+        pi.host.hardware.seen = [&](uint32_t, uint32_t value) { if (pi.model.now >= from && !pi.host.owes() && !pi.host.goesDown()) { pi.host.sleepBy(pi.host.hardware.now() + (by > pi.model.now ? by - pi.model.now : 0)); } return value; };
+        bool over = false;
+        while (!over && !pi.host.goesDown()) { over = pi.piece(request); }
+        CHECK(!pi.host.goesDown() || what == 4 || pi.model.now < by + 2000000);     // in a transfer that does not end it is the driver that notices
+        pi.host.hardware.seen = nullptr;
+        if (!pi.host.goesDown()) { continue; }
+        if (!over) { CHECK(pi.host.isPutOff() || request.tries == 0 || pi.loss() == Loss::none); }
+        const uint64_t slept = pi.model.now;
+        pi.host.rests();
+        pi.model.neverEnds = 0;
+        pi.model.advance(100 * kSecond);
+        pi.host.awake(pi.model.now - slept, over ? nullptr : &request);
+        const Status result = pi.host.ask();
+        CHECK(result == Status::ok || (result == Status::refused && pi.loss() != Loss::none));
+        if (result == Status::ok) { CHECK((over || pi.run(request)) && request.done == request.count && pi.holds(0, 5, 700)); } else { CHECK(pi.loss() == Loss::outAsleep && pi.model.cuts > cuts); }
+        SOUND(pi);
     }
 }
 

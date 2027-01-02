@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 class SDModel {
@@ -99,6 +100,27 @@ public:
     bool simulator = false;                                 ///< A host with the standard's registers only, and no pins: from 100h on ones are read, and nothing is written
     /// The machine slept: the host has lost all that it was set to, also outside of the standard's registers.
     void loseHost() { finishReset(1); control2 = 0; pinsel = 0x55; maximum50MHz = 1; }
+    /// And so has the card, which was in the slot all the time
+    void loseCard()
+    {
+        epoch++;
+        swapped = true;
+        card = Card();
+        at1V8 = down = charged = false;
+        storingUntil = lastWriteThing = 0;
+        lineVoltage();
+    }
+    /// A transfer that did not end goes on, and so does a reset that hung: first the data, as far as the host still wants them.
+    void goOn()
+    {
+        neverEnds = 0;
+        resets = true;
+        wholeResetHangs = false;
+        if (stuck && inhibitData) { std::exchange(stuck, nullptr)(); }
+        if (resetting) { after(300, 'r', [this] { finishReset(resetting); }); }
+    }
+    bool isStuck() const { return inhibitData; }            ///< The host still has a transfer, and may move its data at any moment
+    std::function<void()> stuck;                            ///< The transfer that does not end
     uint64_t movesFor = 0;                                  ///< So long the data of a write take on the lines
     bool hostSeesStoring = false;                           ///< The host says that a write is done only when the card is no longer busy
     uint64_t hostGivesUp = 0;                               ///< Not 0: and says "took too long" after so much of it
@@ -139,9 +161,26 @@ public:
         at1V8 = down = charged = false;
         storingUntil = lastWriteThing = 0;
         if (detects && enable & 0x80) { status |= 0x80; }
+        noCard();
         if (pinFollows) { pins |= 0x20; }
         lineVoltage();
     }
+    bool takesBack = false;                                 ///< A host that sees no card takes back the bit for its power and the clock, and does not take them again before it sees one
+    void noCard() { if (takesBack && !seesCard()) { control &= ~0x100u; clock &= ~4u; } }
+    bool seesCard() const { return detects ? present && !unreported : true; }
+    /// The switch says for a moment that the slot is empty, and the card stays where it is. The host remembers that, and some say "empty" until it is written back.
+    void bounce()
+    {
+        if (!detects) { return; }
+        if (enable & 0x80) { status |= 0x80; }
+        const bool before = std::exchange(present, false);
+        noCard();
+        present = before;
+        unreported = waitsForWriteBack && status & 0x80;
+    }
+    // Bits of one register that read the same whatever is written to them. In the host they are what was written.
+    uint32_t wiredAt = ~0u, wiredBits = 0;
+    bool wiredHigh = false;
     /// The host remembers a removal that there was not: a contact that bounced
     void sayRemoved() { status |= 0x80; }
     /// And puts one in: `serialNumber` and `contents` say which. The first one has 0x3456 and 0.
@@ -333,6 +372,11 @@ public:
 
     uint32_t read(uint32_t offset)
     {
+        const uint32_t value = show(offset);
+        return offset != wiredAt ? value : wiredHigh ? value | wiredBits : value & ~wiredBits;
+    }
+    uint32_t show(uint32_t offset)
+    {
         advance(1);
         if (simulator && offset >= 0x100) { return ~0u; }
         switch (offset) {
@@ -378,8 +422,13 @@ public:
         case 0x28:
             check((value & 0xffff0000) == 0, "block gap or wake-up bits");
             control = value;
+            noCard();
             return;
-        case 0x2c: writeClock(value); return;
+        case 0x2c:                                              // a driver that changes one bit writes the others back as it has read them
+            if (wiredAt == 0x2c && (value >> 24 || !(value & 4))) { value = (value & ~wiredBits) | (clock & wiredBits); }
+            writeClock(value);
+            noCard();
+            return;
         case 0x30:
             status &= ~value;
             if (value & 0x80) { unreported = false; }
@@ -491,7 +540,7 @@ private:
         foreign = false;
         if (reset & 3) { cancel('c'); inhibitCommand = false; commandBroken = false; }
         if (reset & 5 && inhibitData && card.state == receiving && lastWriteThing) { lastWriteThing = now; }        // until now the host could send more of it
-        if (reset & 5) { cancel('d'); inhibitData = false; dataBroken = false; unread = 0; }
+        if (reset & 5) { stuck = nullptr; cancel('d'); inhibitData = false; dataBroken = false; unread = 0; }
         if (reset & 1) {
             cancel('k');
             blocks = argument = control = clock = status = enable = signal = admaError = adma[0] = adma[1] = 0;
@@ -536,6 +585,7 @@ private:
         const uint32_t sent = argument;
         if (records) { commands.push_back({ command, sent }); }
         if (silentNow() && forgets) { card = Card(); at1V8 = false; swapped = true; }
+        if (takesBack && (!(control & 0x100) || !(clock & 4))) { inhibitCommand = true; return; }      // it never gets to the card, and never ends
         if (command == 25) { stops = 0; }
         // One that was just put in and has no address yet takes no writes.
         if ((command == 25 && card.state >= standby) || (command == 12 && lastWriteThing && stops++ < 4)) { lastWriteThing = now; }        // a card that is told again and again and does not obey stores nothing new
@@ -627,6 +677,7 @@ private:
             card = Card();
             return false;
         case 8:
+            if (card.state != idle) { card.said |= 1u << 22; }                              // illegal: the next answer says so
             if (card.state != idle || !answersCMD8) { return false; }
             check((sent & 0xf00) == 0x100, "CMD8 for another voltage");
             card.known8 = true;
@@ -812,6 +863,7 @@ private:
         const bool table = gather(size * count, places);
         if (kind == Fault::dataSilent || !present || silentNow() || (neverEnds && (neverEnds == 1 ? multi : neverEnds == command)) || (multi && endless(command, megahertz10()))) {     // also gone, silent, or for ever
             if ((!present || silentNow()) && !ignoredAt) { ignoredAt = now; }
+            stuck = [=, this, epoch = epoch] { if (epoch == this->epoch) { move(command, mode, -1); } };
             return;
         }
         if (command == 25) { lastWriteThing = now; }

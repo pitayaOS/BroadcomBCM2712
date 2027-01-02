@@ -10,6 +10,7 @@ The SD card slot of the Raspberry Pi 5 for macOS: an IOKit driver in C++. A macO
 - **A write counts as done only when the card says that it has stored it.** If anything about a write is unclear, the driver reads it back and compares it with what macOS gave.
 - **Cards that come and go.** A card that is put in while macOS runs shows by itself, and one that was ejected can be put in again. **This is experimental:** if a card does not show, it does after a restart. Eject a card before you take it out.
 - **Cards that fail.** A card that is slow is waited for. One that stops taking writes stays readable. One that no longer answers, or that is pulled out, is given up after some seconds, and every request ends with an error.
+- **The Pi sleeps with a card in the slot.** A card that stays in is the same disk after the wake, and a program that was using it goes on. **This works for reading, on a D0, with a kernel that sleeps. With a card that macOS may write to, and on a C0 or C1, it is experimental.** A card that was out of the slot during the sleep counts as pulled out, also if it is the same one and is back: it may have been changed elsewhere. It shows as a new disk, and what macOS had not written yet is missing. So eject a card before you take it out of a Pi that sleeps.
 
 ## What does not work today
 
@@ -73,6 +74,8 @@ No boot argument is needed.
 | `too many failures on the lines in ...` | The driver goes to a slower mode with this card until it is put in again, or macOS starts anew |
 | `the card takes no more writes. It can still be read` | It is worn out, or broken. Copy what is on it |
 | `the card is GONE: ...` | It was pulled out amid reading or writing, or answers no more. It is not used any more until it is put in again |
+
+`Wakes` and `Same Card After Wake` in the registry count how often the Pi woke with a card, and how often that card had never been out. A wake at which all is well has no line in the log.
 
 The card's number is in the registry, as with every drive, and in no line of the log.
 

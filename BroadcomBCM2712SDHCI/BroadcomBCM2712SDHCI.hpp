@@ -116,7 +116,8 @@ private:
     static void threadStart(void *self, wait_result_t);
     void serve();
     IOReturn transfer(Record &record);
-    void park();
+    void park(Record *open);
+    bool sleepIsDue();
     void leave(uint64_t until);
     void ejectNow();
     void findNext();
@@ -159,31 +160,40 @@ private:
     bool _ejecting = false;                             ///< macOS has let go of the card: what is waiting is done, and then it is left
     uint32_t _ejected = 0;                              ///< The last card that was ejected,
     bool _ejectedWell = false;                          ///< and whether it was left as after power-on
-    bool _sleeping = false, _parked = false;            ///< The machine sleeps, and the thread knows it
+    bool _sleeping = false, _parked = false;            ///< The machine sleeps, or is about to; and the thread rests for it
+    bool _sleepDue = false;                             ///< The thread has not been through the last sleep yet, also if the machine is awake again
+    bool _saidLate = false;                             ///< The log has it that this sleep did not wait for all
+    bool _missed = false;                               ///< The machine slept before the thread was ready for it
+    uint64_t _restBy = 0;                               ///< When it has to be, by SD::Hardware's time
+    uint32_t _servedThen = 0;                           ///< _served when the machine went to sleep
+    uint32_t _wakes = 0, _sameCard = 0;                 ///< For the registry: wakes with a card that was served before the sleep, and its answers then
+    uint64_t _downAt = 0, _slept = 0;                   ///< By SD::Hardware's time: since when the machine sleeps, and for how long it has without the thread having counted it
     bool _threadRuns = false;
-    bool _power = false;                                ///< PMinit() was called
     uint32_t _telling = 0;                              ///< Calls of tell() that are under way
     bool _tellsModes = false;                           ///< The next one has to put _list into the registry
     SD::GivenUp _list[SD::Host<SD::Hardware>::kGivenUps];       ///< What SD::Host has of modes that were given up
     uint32_t _listed = 0;
     thread_t _thread = nullptr;                         ///< The slot's own. Only written before there are requests
 
-    IOLock *_order = nullptr;                           ///< For arrange(): one at a time. Never taken with _lock held, nor on the slot's own thread. Protects what follows, up to _wanted
+    IOLock *_order = nullptr;                           ///< For arrange(): one at a time. Never taken with _lock held, nor on the slot's own thread. Protects what follows, up to _toldSame
     BroadcomBCM2712SDCard *_card = nullptr;             ///< The object of the card that macOS sees
     BroadcomBCM2712SDCard *_startCard = nullptr;        ///< That of the card that the Pi was started from, once that one is gone
-    unsigned long _wanted = 0;                          ///< The power state that was asked for last
+
+    uint32_t _toldWakes = 0, _toldSame = 0;             ///< What the registry has of _wakes and _sameCard. Protected by _order as well
 
     OSMallocTag _tag = nullptr;                         ///< For records beyond kRecords
     thread_call_t _tell = nullptr;
     uint32_t _hurry = 0;                                ///< The thread has to look anew how long it may wait for the piece under way. Only with atomic operations
     uint32_t _interrupted = 0;                          ///< An interrupt came, and its source is masked. Only with atomic operations
     bool _registered = false;                           ///< the interrupt's handler
+    bool _power = false;                                ///< PMinit() was called. Only for start() and stop()
 
     // Only for the thread
     SD::SlotWatch _slot;
     uint32_t _numbers = 0;                              ///< Cards so far
     bool _mayCome = false;                              ///< A card that is put in later is wanted
     uint32_t _tries = 0;                                ///< So often the card that has come may still be looked for
+    bool _afterSleep = false;                           ///< since the one before is gone by a sleep: perhaps there is none
     uint32_t _changes = 0;                              ///< Lines about the slot
     bool _wasReset = false;                             ///< The host, since the last look at the slot. That may have looked like a card that is taken out
     bool _heardRead = false;                            ///< The line after the first good read of this card is written

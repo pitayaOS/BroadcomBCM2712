@@ -66,7 +66,31 @@ public:
     /// `until`: when the time for it is over, by Hardware::now(); 0: a second from now. A card that says that it stores is asked for as long as that.
     bool leave(uint64_t until = 0);
     const Left &left() const { return _how; }
-    /// The machine has slept, and host and card may have been without power: before the next piece both are set up anew, and it has to be the same card. It has all its time to answer.
+    // The machine sleeps. Host and card keep their power, and whether the card was out of the slot meanwhile only the card itself can say: by an answer at its address. The order of the
+    // calls: sleepBy(), rests(), then the sleep, awake(), ask(). Until ask() has said ok the card gets no reset, no cut of its power, and no write.
+    /// The machine is to sleep: nothing new begins, and no wait lasts longer than until `when`, by Hardware::now(). That holds until awake(). Any thread may call it, but not beside awake().
+    void sleepBy(uint64_t when) { __atomic_store_n(&_downBy, when, __ATOMIC_RELEASE); }
+    bool goesDown() const { return __atomic_load_n(&_downBy, __ATOMIC_ACQUIRE) != ~0ull; }
+    /// Nothing is under way any more, or it was put off: from now on the card owes an answer. true: the time was over before all had come to its end.
+    /// `missed`: the machine has slept already, and this comes too late. Then what remember() saw last counts.
+    bool rests(bool missed = false);
+    /// What the host shows now, when nothing is under way, is how it was left. To be called before anything that may hold up the caller for longer than the machine waits.
+    void remember();
+    /// The machine is awake. `slept`: for how many microseconds of Hardware::now() it was not; no limit counts them. `request`: one that is not over yet, if there is one. Of its time
+    /// ask() takes nothing either, which has a limit of its own.
+    void awake(uint64_t slept, Request *request = nullptr);
+    /// Whether the card was out. ok: it was not, and all goes on. refused: it counts as gone, and loss() says why. busy: the next sleep or the end of the system came first, and the
+    /// question is still open. Takes one command if all is well, and at most ten seconds, added up over as many sleeps as it takes.
+    Status ask();
+    bool owes() const { return _owed; }
+    /// The last end() has neither ended the piece nor counted it as a failure, since the machine goes to sleep. It is done again after ask(). The host may not have confirmed yet that
+    /// it is through with it: then the caller's memory stays as it is, and ask() or drop() lets go of it.
+    bool isPutOff() const { return _putOff; }
+    /// A request whose piece was put off ends without it: the host is stopped, whatever that takes, and its memory is free afterwards.
+    void drop();
+
+    /// For a machine whose sleep has taken the power from host and card: before the next piece both are set up anew, and it has to be the same card by its number. That does not say
+    /// whether it was changed elsewhere meanwhile, so the driver does not use this.
     void forget()
     {
         _restart = _hostLost = _slept = true;
@@ -119,6 +143,7 @@ private:
     // Limits, in microseconds of Hardware::now()
     static constexpr uint32_t kRequestLimit = 19500000; ///< of a request, from its beginning or its last good piece on
     static constexpr uint32_t kSilentLimit = 10000000;  ///< of a card that gives no answer, from the first thing that it left without one
+    static constexpr uint32_t kEmptyFor = 100000;       ///< So long the slot has to be empty after a sleep, with a card that does not answer, until that is believed
     static constexpr uint32_t kReturnLimit = 800000;    ///< and of what began within them
     static constexpr uint32_t kCutAfter = 1000000;      ///< So long a silent card is only asked. Then its power is cut, which costs a fast mode
     static constexpr uint32_t kStoreLimit = 2000000;    ///< So long after the last thing of a write a card that is silent may still store it
@@ -139,6 +164,7 @@ private:
     static constexpr uint32_t kBusyLimit = 500000;      ///< of a card that is busy after a command
 
     static constexpr uint32_t kRestartLimit = 1500000;  ///< of a card that has to start again, with up to kPowerAway of it without power
+    static constexpr uint32_t kBringTakes = 500000;     ///< So much of it at least, beside the time without power
     static constexpr uint32_t kProofLimit = 100000;     ///< of a read that proves a mode; 512 KiB take 21 ms in the slowest of them
     static constexpr uint32_t kTuneLimit = 50000;       ///< of one block for tuning; there are at most kTuneBlocks,
     static constexpr uint32_t kTuningLimit = 200000;    ///< and after this none is asked for any more
@@ -178,6 +204,11 @@ private:
     void renewPower(uint32_t off);
     void backToHigh();
     uint32_t away();
+    bool isAsLeft();
+    void takePicture(uint32_t (&picture)[7]);
+    bool putRight();
+    Status question();
+    void letGo();
     // The card
     Found attempt(uint32_t powerOff, bool storing, bool mayBeFast, bool low);
     bool goLow();
@@ -220,6 +251,8 @@ private:
     Status makeReady();
     // The card that fails
     bool wasOut();
+    bool isEmpty();
+    bool isNew();
     bool switchSays(bool empty);
     Status lose(Loss loss);
     void takeNoWrites();
@@ -241,7 +274,11 @@ private:
     // Time
     /// Never less than 0: a moment that was kept as `now() | 1` may be 1 us ahead of the next look at the clock.
     static uint64_t passed(uint64_t from, uint64_t to) { return to > from ? to - from : 0; }
-    bool over(uint64_t time) const { return time >= _until || time >= __atomic_load_n(&_end, __ATOMIC_ACQUIRE); }
+    bool over(uint64_t time) const
+    {
+        const uint64_t down = __atomic_load_n(&_downBy, __ATOMIC_ACQUIRE);
+        return time >= _until || time >= __atomic_load_n(&_end, __ATOMIC_ACQUIRE) || time >= down || (_hasty && down != ~0ull);
+    }
     void pause(uint32_t milliseconds) { hardware.sleep(milliseconds); }
     void rest(uint64_t waited);
     /// For as long as it lives no wait lasts longer than `limit` from now
@@ -255,6 +292,13 @@ private:
         }
         ~Within() { host._until = before; }
         Within(const Within &) = delete;
+    };
+    /// For as long as it lives, what goes on here is broken off at once when the machine is to sleep, since it can be done again afterwards
+    struct Hasty {
+        Host &host;
+        explicit Hasty(Host &host) : host(host) { host._hasty = true; }
+        ~Hasty() { host._hasty = false; }
+        Hasty(const Hasty &) = delete;
     };
     template <class Done> bool await(uint32_t limit, Done done);
     template <class Done> bool awaitReset(Done done);
@@ -323,6 +367,20 @@ private:
     Left _how;                                          ///< How leave() has left the card
     bool _dma = false;                                  ///< The host was given a transfer, and has neither ended it nor confirmed a reset since
     bool _dead = false;                                 ///< It did not come out of a reset. For good, also for identify()
+    // The sleep
+    uint64_t _downBy = ~0ull;                           ///< Until when any call may wait, since the machine is to sleep. ~0: it is not
+    bool _hasty = false;                                ///< See Hasty
+    bool _owed = false;                                 ///< The machine has slept, or is about to, and the card has not answered at its address since
+    bool _hostSeen = false;                             ///< since then the host was found as it was left
+    uint32_t _picture[7] = {};                          ///< What it showed then, by remember()
+    bool _pictured = false;
+    uint64_t _owedSince = 0;                            ///< The first time that it was asked; or since when it was silent, if that began before the sleep
+    Request *_open = nullptr;                           ///< What awake() was told of, until ask() is through
+    bool _putOff = false;                               ///< See isPutOff()
+    Request *_kept = nullptr;                           ///< Its memory is still mapped, since the host has not confirmed that it is through with it
+    bool _resetting = false;                            ///< The host was told to forget its transfer and had not done so when the machine went to sleep
+    bool _insists = false;                              ///< It has to stop now, sleep or not
+    bool _stale = false;                                ///< It was tuned before the sleep, and nobody knows how long that was
     bool _identified = false;
     bool _clean = false;                                ///< The last settle() heard every answer, and no error in any of them
     uint64_t _progressAt = 0;                           ///< When this request's last block got through. 0: none has
@@ -371,7 +429,8 @@ template <class Hardware> template <class Done> bool Host<Hardware>::awaitReset(
 
 template <class Hardware> uint32_t Host<Hardware>::patience() const
 {
-    const uint64_t time = const_cast<Hardware &>(hardware).now(), end = __atomic_load_n(&_end, __ATOMIC_ACQUIRE), until = _until < end ? _until : end;
+    const uint64_t time = const_cast<Hardware &>(hardware).now(), end = __atomic_load_n(&_end, __ATOMIC_ACQUIRE), down = __atomic_load_n(&_downBy, __ATOMIC_ACQUIRE);
+    const uint64_t last = down < end ? down : end, until = _until < last ? _until : last;
     const uint64_t left = until > time ? (until - time) / 1000 : 0;
     return left < kTransferTimeout ? uint32_t(left) : kTransferTimeout;
 }
@@ -442,8 +501,8 @@ template <class Hardware> void Host<Hardware>::hangs()
     _loss = Loss::hostHangs;
     _card = {};
     _writable = {};
-    _settled = _linesFree = false;
-    _silentSince = 0;
+    _settled = _linesFree = _owed = false;
+    _silentSince = _owedSince = 0;
 }
 
 /// The host does not come out of its reset amid a transfer, so nobody can say that its DMA is over. Then the data have to stay away: the host's DMA is switched off as far as it
@@ -487,10 +546,72 @@ template <class Hardware> bool Host<Hardware>::setClock(uint32_t hz)
     _hz = hz;
     hardware.write(kClock, hardware.read(kClock) & 0x00ffffff & ~kCardClock);
     hardware.write(kClock, clock);
-    if (!await(kHostLimit, [this] { return (hardware.read(kClock) & kClockStable) != 0; })) { return false; }
+    auto stable = [this] { return (hardware.read(kClock) & kClockStable) != 0; };
+    // Around a sleep nothing cuts this short: a host that is left without a clock could not ask the card anything afterwards.
+    if (!(!_owed && await(kHostLimit, stable)) && !((_owed || goesDown()) && awaitReset(stable))) { return false; }
     hardware.write(kClock, clock | kCardClock);
     _card.megahertz = base / 1000000 / (n ? 2 * n : 1);
     return true;
+}
+
+/// What a host that was without power does not show any more. Some bits are left out: those of a reset that may be under way, whether the clock is stable, and what the host may take back
+/// by itself when it believes that the slot is empty, which is the card's power and the clock.
+template <class Hardware> void Host<Hardware>::takePicture(uint32_t (&picture)[7])
+{
+    uint32_t levels = 0, inputs = 0;
+    if constexpr (requires { hardware.readPins(levels, inputs); }) { hardware.readPins(levels, inputs); }
+    const uint32_t now[] = { hardware.read(kControl) & 0xffff & ~kPowerOn, hardware.read(kClock) & 0x000fffff & ~(kInternalClock | kClockStable | kCardClock), hardware.read(kStatusEnable),
+        hardware.read(kControl2) & (k18Volts | 7 << 16), hardware.read(kPinSelect) & 3, hardware.read(kMaximum50MHz) & (1u << 31 | 1), levels & (kPowerPin | k18VoltsPin) };
+    for (uint32_t i = 0; i < 7; i++) { picture[i] = now[i]; }
+}
+
+template <class Hardware> void Host<Hardware>::remember()
+{
+    if (_loss != Loss::none || _left || _owed || !_card.sectors) { return; }
+    takePicture(_picture);
+    _pictured = true;
+}
+
+/// Whether the host shows what it showed when it was left. That may be something else than what was written to it.
+template <class Hardware> bool Host<Hardware>::isAsLeft()
+{
+    if (_hostLost || !_pictured) { return false; }              // it was reset as a whole and not set up again, so there is nothing to tell it by
+    uint32_t now[7];
+    takePicture(now);
+    bool same = true;
+    for (uint32_t i = 0; i < 7; i++) { same &= now[i] == _picture[i]; }
+    return same;
+}
+
+/// Gives the card its clock again, and the host's bit for its power, if the host has taken them back since it saw no card for a moment. false: its clock does not become stable.
+template <class Hardware> bool Host<Hardware>::putRight()
+{
+    constexpr uint32_t runs = kInternalClock | kClockStable | kCardClock;
+    if (hardware.read(kStatus) & kRemoved) {                    // some say that the slot is empty for as long as they remember a removal, and take back what they are given
+        _sawRemoval = true;
+        hardware.write(kStatus, kRemoved);
+    }
+    if (!(hardware.read(kControl) & kPowerOn)) { hardware.write(kControl, _control); }
+    return (hardware.read(kClock) & runs) == runs || setClock(_hz);
+}
+
+/// The memory of a piece that was put off, once the host is through with it
+template <class Hardware> void Host<Hardware>::letGo()
+{
+    if (_kept) { hardware.unmap(*_kept); }
+    _kept = nullptr;
+}
+
+template <class Hardware> void Host<Hardware>::drop()
+{
+    _insists = true;
+    if (_dma || _resetting || _kept) {
+        freeLines();                                            // afterwards it has confirmed that, or it is stopForGood()'s
+        if (_mayStore) { _writeAt = hardware.now() | 1; }       // until now it may have sent more of a write
+    }
+    _insists = false;
+    letGo();
+    _putOff = false;
 }
 
 /// Makes the host forget its command and its transfer, DMA included. false: it does not.
@@ -502,11 +623,16 @@ template <class Hardware> bool Host<Hardware>::freeLines()
         hardware.write(kClock, (hardware.read(kClock) & 0x00ffffff) | kResetLines);
         _linesFree = awaitReset([this] { return !(hardware.read(kClock) & kResetLines); });
         if (_linesFree) {
-            _dma = false;
+            _dma = _resetting = false;
             return true;
         }
+        // What is left would take the card's power if it did not work either. There is time for that after the sleep, and perhaps no need.
+        if (goesDown() && !_insists) {
+            _resetting = true;
+            return false;
+        }
     }
-    _linesFree = false;
+    _linesFree = _resetting = false;
     return resetHost() && startHost();
 }
 
@@ -520,6 +646,7 @@ template <class Hardware> Status Host<Hardware>::send(const Command &command)
     if (!await(kHostLimit, [this, usesData] { return !(hardware.read(kPresent) & (usesData ? 3 : 1)); })) { return Status::busy; }
 
     // The only place from which a write gets to the card. These are the numbers that it gets.
+    if (command.index == 25 && _owed) { return Status::refused; }               // nobody knows yet whose card that is
     if (command.index == 25 && !_writable.has(command.argument, command.blocks >> 16)) { return Status::refused; }
 
     hardware.write(kStatus, kStatuses);
@@ -693,6 +820,12 @@ template <class Hardware> void Host<Hardware>::useBuffer(uint32_t length)
 template <class Hardware> Found Host<Hardware>::identify()
 {
     if (_dead) { return Found::hostDoesNotReset; }
+    const Hasty hasty(*this);
+    // Of a card that was given up after a sleep nobody knows whether it was out. If not, it may still be storing a write of ours, and its power goes below.
+    _until = ~0ull;
+    for (const uint64_t done = _writeAt + kStoreLimit; _mayStore && (_loss == Loss::outAsleep || _loss == Loss::powerGone) && hardware.now() < done; pause(50)) {
+        if (over(hardware.now())) { return Found::noCard; }
+    }
     _writable = {};
     _piece = {};
     _atEnd = _heard = false;
@@ -708,6 +841,9 @@ template <class Hardware> Found Host<Hardware>::identify()
     _loss = Loss::none;
     _unanswered = _silentSince = _writeAt = _lostTime[0] = _lostTime[1] = 0;
     _stuck = nothing;
+    _owed = _putOff = _insists = _stale = _pictured = false;
+    _open = nullptr;
+    _owedSince = 0;
     _until = hardware.now() + kIdentifyLimit;
     hardware.write(kSignalEnable, 0);
     _capabilities[0] = hardware.read(kCapabilities);
@@ -758,7 +894,7 @@ template <class Hardware> Found Host<Hardware>::identify()
         ruledOut = _ruledOut;
         if (!low && found != Found::noCard) { slowRounds++; }       // one that did not even answer says nothing against high speed; for those the time is the end
         _card = {};
-        if (_dead) { break; }
+        if (_dead || goesDown()) { break; }
         // No answer is an empty slot, but not from a card that went to 1.8 V before, nor if the host says that a card is there: one that an earlier system has left at 1.8 V.
         // Then its power was not away for long enough. A host that never says so changes nothing.
         const bool stuck = found == Found::noCard && (_wentLow || (hardware.read(kPresent) & (kStable | kInserted)) == (kStable | kInserted));
@@ -1063,8 +1199,8 @@ template <class Hardware> Status Host<Hardware>::settle()
             if (result == Status::busy && !_hostLost) { result = Status::ok; }  // the next answer says what it does
         }
         _clean &= result == Status::ok;
-        if (result != Status::ok && (++misses == 4 || _hostLost)) {
-            _silent = !_hostLost;                                               // a host that hangs says nothing of the card
+        if (result != Status::ok && (++misses == 4 || _hostLost || _resetting)) {
+            _silent = !_hostLost && !_resetting;                                               // a host that hangs says nothing of the card
             return result;
         }
         const uint64_t time = hardware.now();
@@ -1099,6 +1235,26 @@ template <class Hardware> bool Host<Hardware>::wasOut()
     return _sawRemoval || hardware.read(kStatus) & kRemoved || (present & (kStable | kInserted)) == kStable;
 }
 
+/// Nothing is in the slot now, by one who saw this card when it was found and so is not stuck at "empty"
+template <class Hardware> bool Host<Hardware>::isEmpty()
+{
+    return (_detects && (hardware.read(kPresent) & (kStable | kInserted)) == kStable) || (_pinDetects && switchSays(true));
+}
+
+/// Whether the card answers as one that has just got its power: to CMD8, which one that has its address does not take. That changes nothing in a card. It has to hear it slowly.
+template <class Hardware> bool Host<Hardware>::isNew()
+{
+    auto at = [this](uint32_t hz, uint32_t control) {
+        hardware.write(kClock, hardware.read(kClock) & 0x00ffffff & ~kCardClock);
+        hardware.write(kControl, control);
+        return setClock(hz);
+    };
+    uint32_t answer = 0;
+    const bool is = at(400000, _control & ~kHighSpeed) && command({ 8, kR1, 0x1aa }, &answer) == Status::ok && (answer & 0xfff) == 0x1aa;
+    at(25000000, _control);
+    return is;
+}
+
 /// A write that did not end well, but the host complains of nothing except the time, the card was storing, and nobody has said an error: how many blocks from its beginning the
 /// card has all the same. They are read back and compared with the caller's memory, byte by byte. That is the only way in which such a write counts. 0 at any doubt.
 template <class Hardware> uint32_t Host<Hardware>::readBack(Request &request, uint32_t count)
@@ -1121,8 +1277,8 @@ template <class Hardware> Status Host<Hardware>::lose(Loss loss)
     _card = {};
     _card.address = address;
     _writable = {};
-    _settled = false;
-    _silentSince = 0;
+    _settled = _owed = false;
+    _silentSince = _owedSince = 0;
     freeLines();
     return Status::refused;
 }
@@ -1368,6 +1524,7 @@ template <class Hardware> bool Host<Hardware>::tune(bool anew)
         freeLines();
     }
     _tunedAt = hardware.now();
+    _stale = false;
     return good;
 }
 
@@ -1375,6 +1532,7 @@ template <class Hardware> bool Host<Hardware>::tune(bool anew)
 template <class Hardware> bool Host<Hardware>::tuneIsDue()
 {
     if (!isLow() || !isTuned(_mode)) { return false; }
+    if (_stale) { return true; }
     const uint32_t n = _capabilities[1] >> 8 & 15;
     const uint64_t seconds = n == 0 ? 0 : n <= 11 ? 1ull << (n - 1) : 1;
     return (seconds && passed(_tunedAt, hardware.now()) >= seconds * 500000) || hardware.read(kPresent) & kTuneAgain;
@@ -1506,6 +1664,7 @@ template <class Hardware> bool Host<Hardware>::stepDown(Step why)
         }
         good = change(mode);
         if (!good) {
+            if (goesDown() && over(hardware.now())) { break; }  // nor is the sleep
             if (_seen.step == Step::before) { break; }          // not this mode's fault: it gets a start of its own
             note(mode, _seen.step);
             _ruledOut |= only(mode);
@@ -1520,6 +1679,121 @@ template <class Hardware> bool Host<Hardware>::stepDown(Step why)
     }
     _restart = true;
     return bringBack() == Status::ok;           // counts the step itself
+}
+
+// MARK: The sleep
+
+template <class Hardware> bool Host<Hardware>::rests(bool missed)
+{
+    if (_loss == Loss::none && !_left && _card.sectors) {
+        _until = ~0ull;
+        // A card that still stores something is asked until it is done. But one that owes an answer is asked nothing else, nor one that does not know its address.
+        if (_mayStore && !_settled && !_owed && !_forgotten && !_resetting && !over(hardware.now())) {
+            slowHost();
+            settle();
+            if (_mayStore) { _writeAt = hardware.now() | 1; }
+        }
+        // If the sleep before is not looked into yet, what the host shows now says nothing.
+        if (!missed && (!_owed || _hostSeen)) {
+            takePicture(_picture);
+            _pictured = true;
+        }
+        _owed = true;
+        _hostSeen = false;
+    }
+    return goesDown() && hardware.now() >= __atomic_load_n(&_downBy, __ATOMIC_ACQUIRE);
+}
+
+template <class Hardware> void Host<Hardware>::awake(uint64_t slept, Request *request)
+{
+    sleepBy(~0ull);
+    uint64_t *const times[] = { &_unanswered, &_silentSince, &_owedSince, &_transferAt, &_writeAt, &_progressAt };
+    for (uint64_t *time : times) {
+        if (*time) { *time += slept; }
+    }
+    if (request && request->since) { request->since += slept; }
+    _open = request;
+    _stale = true;
+}
+
+template <class Hardware> Status Host<Hardware>::ask()
+{
+    if (_loss != Loss::none || _left) { return Status::refused; }
+    if (!_owed) { return Status::ok; }
+    const uint64_t begun = hardware.now();
+    const Status result = question();
+    if (_open && _open->since) { _open->since += passed(begun, hardware.now()); }
+    _open = nullptr;
+    return result;
+}
+
+template <class Hardware> Status Host<Hardware>::question()
+{
+    const Hasty hasty(*this);
+    const uint64_t begun = hardware.now();
+    if (!_owedSince) { _owedSince = _silentSince ? _silentSince : begun | 1; }
+    const uint64_t last = _owedSince + kSilentLimit;
+    _until = (last > begun ? last : begun) + kReturnLimit;
+    auto comesFirst = [this] { return goesDown() || hardware.now() >= __atomic_load_n(&_end, __ATOMIC_ACQUIRE); };
+
+    // The host, before the card is believed anything: if that had no power, nobody knows what the card had.
+    if (!_hostSeen) {
+        if (!isAsLeft()) {
+            _hostLost = true;
+            drop();
+            return _dead ? Status::refused : lose(Loss::powerGone);
+        }
+        _hostSeen = true;
+    }
+    if (_forgotten) { return lose(Loss::outAsleep); }           // its power was cut before the sleep, and it was not found again: it has no address by which it could be known
+    // It may still be about to forget the transfer that was put off. It gets the time that the card gets.
+    while (_resetting && hardware.read(kClock) & kResetLines) {
+        if (comesFirst()) { return Status::busy; }
+        if (hardware.now() >= last) { drop(); } else { pause(10); }
+    }
+    if (_resetting) {
+        _linesFree = true;
+        _dma = _resetting = false;
+        if (_mayStore) { _writeAt = hardware.now() | 1; }       // as in drop()
+    }
+    if (!_dma) { letGo(); }
+    drop();
+    if (_dead) { return Status::refused; }
+
+    uint32_t empty = 0;
+    for (uint32_t asked = 1;; asked++) {
+        if (comesFirst()) { return Status::busy; }
+        uint32_t answer = 0;
+        const uint64_t time = hardware.now();
+        const bool runs = putRight();
+        if (runs && command({ 13, kR1, ofCard() }, &answer) == Status::ok && state(answer) >= standby) {
+            if (_silentSince && _silent) {                      // since before the sleep
+                _returns++;
+                _lastSilence = uint32_t(passed(_silentSince, time) / 1000);
+            }
+            _owed = _silent = false;
+            _silentSince = _unanswered = _owedSince = 0;
+            // It knows its address, so it was never out, whatever the switch has seen.
+            _sawRemoval = _pinSawRemoval = false;
+            const bool ready = state(answer) == transfer && answer & kReady;
+            if (_mayStore && !ready) { _writeAt = hardware.now() | 1; }
+            _mayStore &= !ready;
+            _settled &= ready;
+            return Status::ok;
+        }
+        if (_dead) { return Status::refused; }
+        if (comesFirst()) { return Status::busy; }
+        // One answer that is lost proves nothing, nor do two. In a fast mode it may be the lines.
+        if (asked == 2) { slowHost(); }
+        empty = isEmpty() ? empty + 1 : 0;
+        if (asked >= 4) {
+            const bool sure = (empty >= 4 && passed(begun, time) >= kEmptyFor) || (asked % 4 == 0 && !isLow() && isNew());
+            if (comesFirst()) { return Status::busy; }
+            if (sure) { _mayStore = false; }                    // what was in the slot has lost its power
+            if (sure || time >= last) { return lose(runs || sure ? Loss::outAsleep : Loss::powerGone); }
+        }
+        pause(asked < 5 ? 10 * asked : 50);
+    }
 }
 
 /// Cuts the card's power and finds it again: the only way back to 3.3 V, and the last way to a card that is silent. It has to be the same one. It goes to the fastest mode that
@@ -1586,6 +1860,9 @@ template <class Hardware> Status Host<Hardware>::bringBack()
             if (wasOut()) { return lose(Loss::wasOut); }
             // One that answers has said that it stores nothing. One that is silent gets its time.
             const uint64_t time = hardware.now();
+            // No cut of the power begins when the machine is to sleep: as long as the card has its address, it can prove afterwards that it was never out. One that has lost it is
+            // brought back if there is time for it.
+            if (goesDown() && (!_forgotten || over(time + (_restarts < 2 ? kPowerAway * 1000 : kLongestAway * 1000) + kBringTakes))) { return Status::timeout; }
             if (_forgotten || _settled || (passed(since, time) >= kCutAfter && (!_mayStore || passed(_writeAt, time) >= kStoreLimit))) {
                 if (isLow() && !_forgotten && failures >= kTooMany && !(_ruledOut & only(mode))) {
                     noteUse(mode);
@@ -1612,7 +1889,7 @@ template <class Hardware> Status Host<Hardware>::bringBack()
         }
         const uint64_t now = hardware.now();
         if (over(now)) { return Status::timeout; }
-        const uint64_t left = last > now ? (last - now) / 1000 + 1 : 1, wait = round < 4 ? 100 * (round + 1) : 500;
+        const uint64_t left = last > now ? (last - now) / 1000 + 1 : 1, wait = goesDown() ? 50 : round < 4 ? 100 * (round + 1) : 500;
         pause(uint32_t(wait < left ? wait : left));
     }
 }
@@ -1643,6 +1920,10 @@ template <class Hardware> Status Host<Hardware>::makeReady()
         good = _fullSpeed || fastHost(_mode);
         _seen.has = uint8_t(_functions);
     }
+    if (!good && goesDown() && over(hardware.now())) {      // the time was over, and that says nothing of the mode
+        slowHost();
+        return Status::busy;
+    }
     if (good || stepDown(_seen.step)) { return Status::ok; }
     return _loss != Loss::none ? Status::refused : Status::error;
 }
@@ -1650,7 +1931,7 @@ template <class Hardware> Status Host<Hardware>::makeReady()
 /// Asks nothing of a card that is under way elsewhere: only for the time between two requests.
 template <class Hardware> void Host<Hardware>::check()
 {
-    if (_loss != Loss::none || _left || _card.sectors == 0) { return; }
+    if (_loss != Loss::none || _left || _card.sectors == 0 || _owed || goesDown()) { return; }
     _until = hardware.now() + kSilentLimit + kReturnLimit;
     _lineFailed = false;
     if (_settled && !_restart && !_silentSince) {
@@ -1672,6 +1953,18 @@ template <class Hardware> bool Host<Hardware>::leave(uint64_t until)
     _left = true;
     const uint64_t start = hardware.now();
     if (!until) { until = start + kLeaveLimit; }
+    if (goesDown() && until > __atomic_load_n(&_downBy, __ATOMIC_ACQUIRE)) { until = __atomic_load_n(&_downBy, __ATOMIC_ACQUIRE); }
+    drop();
+    _insists = true;                // there is no later
+    if (_owed && _loss == Loss::none) {                         // the end came before the question
+        if (isAsLeft()) {
+            putRight();
+        } else {
+            _hostLost = true;
+            _loss = Loss::powerGone;
+        }
+    }
+    _owed = false;
     _cutBy = until;
     const uint64_t last = until > start + kCutTakes + kAskAtLeast ? until - kCutTakes : start + kAskAtLeast;
     _writable = {};
@@ -1697,13 +1990,15 @@ template <class Hardware> bool Host<Hardware>::leave(uint64_t until)
     }
     _until = hardware.now() + kAskLimit;
     const bool well = _settled && _loss == Loss::none;
+    bool wentOut = false;
     if (!well) {
         freeLines();
         // Only a write of ours can be a reason to keep the power, and only if the card that got it is still the one in the slot.
         if (stores) {
             _mayStore = true;
-        } else if (_loss == Loss::wasOut || _loss == Loss::otherCard || wasOut()) {
+        } else if (_loss == Loss::wasOut || _loss == Loss::otherCard || (!_settled && wasOut())) {
             _mayStore = false;
+            wentOut = true;
         } else if (_mayStore) {
             const uint64_t done = _writeAt + kStoreLimit, time = hardware.now();
             if (_linesLow && done > time && done + kCutTakes <= until) { pause(uint32_t((done - time) / 1000 + 1)); }      // the host hangs, and nobody can ask
@@ -1722,7 +2017,7 @@ template <class Hardware> bool Host<Hardware>::leave(uint64_t until)
     }
     const bool rests = !_dead && resetHost();
     if (rests && hostModes() & _allowed) { hardware.write(kMaximum50MHz, _maximum); }       // after the reset, which sets it anew
-    _how = { well && rests, _linesLow, _toldNothing, _mayStore, _loss };
+    _how = { well && rests, _linesLow, _toldNothing, _mayStore, wentOut, _loss };
     return _how.asNew;
 }
 
@@ -1745,10 +2040,12 @@ template <class Hardware> Status Host<Hardware>::begin(Request &request)
     if (_loss != Loss::none || _left) { return Status::refused; }
     if (!Range { 0, _card.sectors }.has(request.block, request.count) || request.done >= request.count) { return Status::refused; }
     if (request.write && !_writable.has(request.block, request.count)) { return Status::refused; }
+    if (_owed || goesDown()) { return Status::busy; }
     if (over(hardware.now())) { return Status::timeout; }
     if (!_settled || !_fullSpeed || _restart || tuneIsDue()) {
         const Status result = makeReady();
         if (result != Status::ok) { return result; }
+        if (goesDown()) { return Status::busy; }
     }
     if (hardware.now() + kTransferTimeout * 1000 > _until) { return Status::timeout; }      // a try that does not end would take too long
 
@@ -1830,6 +2127,7 @@ template <class Hardware> bool Host<Hardware>::end(Request &request, Status resu
     const Piece piece = _piece;
     const uint64_t began = _transferAt;
     _piece = {};
+    _putOff = false;
     if (!request.since) { request.since = hardware.now() | 1; }
     _until = request.since + kRequestLimit;
     if (piece.armed) { hardware.write(kSignalEnable, 0); }
@@ -1844,14 +2142,26 @@ template <class Hardware> bool Host<Hardware>::end(Request &request, Status resu
         freeLines();
         if (piece.writes && _mayStore) { _writeAt = hardware.now() | 1; }       // and so may the card have got something
     }
-    if (piece.mapped) {
+    if (piece.mapped && _dma && !_dead) {       // it has not confirmed that it is over, and after the sleep there is more time for that
+        _kept = &request;
+    } else if (piece.mapped) {
         if constexpr (requires { bool(hardware.unmap(request)); }) {
             if (!hardware.unmap(request) && result == Status::ok && !request.write) { result = Status::error; }     // the processor may still see what was there before
         } else {
             hardware.unmap(request);
         }
     }
-    if (result == Status::refused) { return true; }
+    if (result == Status::refused) {
+        if (_kept) { drop(); }
+        return true;
+    }
+    // That the machine goes to sleep is no failure of the card, nor of its mode, and not one of the tries.
+    auto putOff = [this, &result, &piece] {
+        _putOff = result != Status::ok && _loss == Loss::none && (_kept || _owed || goesDown());
+        if (_putOff && piece.writes && _mayStore) { _writeAt = hardware.now() | 1; }        // an answer that it still stores may have come too late to be seen
+        return _putOff;
+    };
+    if (putOff()) { return false; }
 
     if (result == Status::ok && request.write) { result = stored(); }
     if (result == Status::ok && !request.write && !piece.direct) {
@@ -1868,6 +2178,7 @@ template <class Hardware> bool Host<Hardware>::end(Request &request, Status resu
         if (_failures) { _failures--; }
         return goodBlocks(request, piece.count);
     }
+    if (putOff()) { return false; }
 
     bool lines = _lineFailed || (result == Status::timeout && piece.started), counts = true;     // begin() also says timeout if there is no time left for a try
     if (result == Status::cardError && request.write && _said & kProtected) {
@@ -1911,6 +2222,10 @@ template <class Hardware> bool Host<Hardware>::end(Request &request, Status resu
                 counts = false;
             }
         }
+    }
+    if (goesDown() && _loss == Loss::none) {                        // it came just now: then the time that is over is not the request's
+        _putOff = true;
+        return false;
     }
     if (counts) { request.tries++; }
     const uint64_t time = hardware.now();

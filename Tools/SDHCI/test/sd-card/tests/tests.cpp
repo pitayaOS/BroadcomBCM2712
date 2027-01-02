@@ -182,6 +182,14 @@ static void makeFast(Mac &mac)
     mac.board.model.takes18 = true;
 }
 
+/// The driver is on by its own wish, and in no power state that it has does it keep the machine from sleeping.
+static bool sleepsIfAsked(Mac &mac)
+{
+    bool may = mac.slot->powerStateCount == 2 && mac.slot->powerState == 1 && mac.slot->givenStates[1].capabilityFlags & kIOPMDeviceUsable;
+    for (unsigned long i = 0; may && i < mac.slot->powerStateCount; i++) { may = !(mac.slot->givenStates[i].capabilityFlags & (kIOPMPreventSystemSleep | kIOPMPreventIdleSleep)); }
+    return may;
+}
+
 // MARK: Start
 
 TEST(starts_and_says_what_it_is)
@@ -1431,14 +1439,14 @@ TEST(shows_a_card_that_is_put_in)
                 mac.board.setTree("cards", std::vector<uint8_t>(word, word + strlen(word) + 1));
                 Hand hand(mac, follows);
                 hand.out();
-                CHECK(mac.start() && !mac.disk && mac.slot->registered == 1 && mac.slot->powerState == 1);
+                CHECK(mac.start() && !mac.disk && mac.slot->registered == 1);
                 CHECK(says(takeLog(), "no disk yet: no card"));
                 IOSleep(5000);
                 CHECK(!mac.newest() && without(takeLog()).empty());
                 hand.in(1);
                 const uint64_t before = standin::micros;
                 CHECK(shows(mac));
-                CHECK(standin::micros - before < 3 * kSecond && mac.slot->powerState == 2);
+                CHECK(standin::micros - before < 3 * kSecond && sleepsIfAsked(mac));
                 const bool writes = !strcmp(word, "all");
                 const auto log = takeLog();
                 CHECK(lines(log, "not the card that the Pi was started from, ") == 1 && says(log, writes ? ", writable" : ", read-only") && says(log, fast ? "SDR104" : "high speed"));
@@ -1467,7 +1475,7 @@ TEST(ejected_and_put_in_again)
                 takeLog();
                 if (round != 2) { CHECK(mac.disk->doEjectMedia() == kIOReturnSuccess); }
                 IOSleep(3000);
-                CHECK(mac.slot->powerState == (round == 2 ? 2u : 1u));      // without a card the machine may sleep again
+                CHECK(sleepsIfAsked(mac));
                 CHECK(round == 2 || (mac.newest() == old.back() && !old.back()->terminated));      // still in the slot: nothing happens
                 hand.out();
                 IOSleep(4000);
@@ -1663,6 +1671,95 @@ TEST(ejected_five_times)
     }
 }
 
+/// One card is exchanged for another, and the first one is ejected before anybody has noticed: it is no longer there, so it cannot be ejected, and the other one shows.
+TEST(exchanged_and_then_ejected)
+{
+    for (int follows : { 1, 2, 3 }) {
+        for (bool waits : { true, false }) {
+            for (bool fast : { false, true }) {
+                for (uint32_t away : { 50u, 300u }) {
+                    Mac mac;
+                    makeExternal(mac, fast);
+                    mac.board.model.waitsForWriteBack = waits;
+                    Hand hand(mac, follows);
+                    CHECK(mac.start() && mac.write(5, 5));
+                    takeLog();
+                    hand.out();
+                    IOSleep(away);
+                    hand.in(1);
+                    IOSleep(100);
+                    const IOReturn result = mac.disk->doEjectMedia();
+                    CHECK(lines(takeLog(), "the card is ejected") == 0);
+                    if (follows & 1) {
+                        CHECK(result == kIOReturnNoMedia && shows(mac) && mac.disk->terminated == 0);
+                    } else {                                // a switch remembers nothing: that one only shows once it was taken out again
+                        CHECK(result != kIOReturnSuccess);
+                        IOSleep(3000);
+                        hand.out();
+                        IOSleep(3000);
+                        hand.in(1);
+                        CHECK(shows(mac));
+                    }
+                    CHECK(hand.written(1) == 0 && mac.write(5, 5) && hand.written(1) == 5);
+                }
+            }
+        }
+    }
+}
+
+/// macOS starts with a card that is no use, and no good one was there yet. It is exchanged for a good one within a moment, at any time.
+TEST(a_useless_card_is_exchanged)
+{
+    for (int follows : { 1, 2, 3 }) {
+        for (bool waits : { true, false }) {
+            for (uint32_t away : { 300u, 700u, 1500u }) {
+                for (uint32_t moment = 0; moment < 1000; moment += 130) {
+                    Mac mac;
+                    makeExternal(mac, false);
+                    mac.board.model.waitsForWriteBack = waits;
+                    Hand hand(mac, follows);
+                    { std::lock_guard hold(mac.board.lock); mac.board.model.faults = { { Fault::noAnswer, 0, kOften }, { Fault::noAnswer, 8, kOften } }; }
+                    CHECK(mac.start() && !mac.disk);
+                    IOSleep(3000 + moment);
+                    hand.out();
+                    { std::lock_guard hold(mac.board.lock); mac.board.model.faults.clear(); }
+                    IOSleep(away);
+                    hand.in(1);
+                    CHECK(shows(mac) && mac.read(5, 5));
+                }
+            }
+        }
+    }
+}
+
+/// An ejected card is exchanged within a moment for something that does not answer, and that is taken out again: nothing is left of the ejected one.
+TEST(nothing_is_left_of_an_ejected_card)
+{
+    for (int follows : { 1, 3 }) {
+        for (uint32_t moment = 0; moment < 260; moment += 50) {
+            for (uint32_t stays : { 600u, 1200u, 3000u }) {
+                Mac mac;
+                makeExternal(mac, false);
+                mac.board.model.waitsForWriteBack = false;
+                Hand hand(mac, follows);
+                CHECK(mac.start() && mac.disk->doEjectMedia() == kIOReturnSuccess);
+                IOSleep(2000 + moment);
+                hand.out();
+                { std::lock_guard hold(mac.board.lock); mac.board.model.faults = { { Fault::noAnswer, 0, kOften }, { Fault::noAnswer, 8, kOften } }; }
+                IOSleep(100);
+                hand.in(1);
+                IOSleep(stays);
+                hand.out();
+                IOSleep(10000);
+                CHECK(!mac.newest());
+                { std::lock_guard hold(mac.board.lock); mac.board.model.faults.clear(); }
+                hand.in(2);
+                CHECK(shows(mac));
+            }
+        }
+    }
+}
+
 /// The card is pulled out while it is being ejected and writes wait: nobody says that all is stored. Two eject it at the same time. The time of these tests only goes on when all threads
 /// wait, so both are inside when the card goes, however busy the Mac is.
 TEST(pulled_out_while_it_is_ejected)
@@ -1783,7 +1880,7 @@ TEST(something_broken_in_the_slot)
         CHECK(mac.sent(0) == commands);                     // left alone
         const auto log = takeLog();
         if (way == 3) { CHECK(mac.newest() && says(log, "the card answers but cannot be read")); }
-        else { CHECK(!mac.newest() && lines(log, "something was put into the slot, but there is no disk: ") == 1 && log.size() < 8 && mac.slot->powerState == 1); }
+        else { CHECK(!mac.newest() && lines(log, "something was put into the slot, but there is no disk: ") == 1 && log.size() < 8 && sleepsIfAsked(mac)); }
         hand.out();
         IOSleep(3000);
         { std::lock_guard hold(mac.board.lock); SDModel &model = mac.board.model; model.faults.clear(); model.looksUntilReady = 3; model.locked = false; model.damages = [](int, uint32_t, uint32_t) { return false; }; model.highCapacity = true; }
@@ -1847,7 +1944,7 @@ TEST(an_empty_slot_costs_little)
     const unsigned reads = mac.board.reads, commands = mac.sent(0) + mac.sent(8);
     const int memory = standin::waitsForMemory;
     IOSleep(100000);
-    CHECK(mac.board.reads - reads <= 3 * 101 && mac.sent(0) + mac.sent(8) == commands && takeLog().empty() && standin::waitsForMemory == memory && mac.slot->powerState == 1);
+    CHECK(mac.board.reads - reads <= 3 * 101 && mac.sent(0) + mac.sent(8) == commands && takeLog().empty() && standin::waitsForMemory == memory && sleepsIfAsked(mac));
     std::lock_guard hold(mac.board.lock);
     CHECK(!(mac.board.model.read(0x2c) & 4) && !mac.board.model.low());      // no clock for the card, and its lines at 3.3 V
 }
@@ -1878,8 +1975,8 @@ TEST(sleeps_with_the_slot)
 }
 
 /// People play with the slot while several threads read and write: cards go in and out at any moment, some for an instant, and now and then one is ejected. Nothing hangs, each request
-/// ends once, and what was sent for one card is only on that one.
-TEST(people_play_with_the_slot)
+/// ends once, and what was sent for one card is only on that one. `nights`: the machine sleeps and wakes meanwhile, at any moment, and cards are changed while it sleeps too.
+static void play(bool nights)
 {
     const unsigned rounds = getenv("ROUNDS") ? unsigned(atoi(getenv("ROUNDS"))) : 12;
     unsigned good = 0, gone = 0;
@@ -1891,7 +1988,7 @@ TEST(people_play_with_the_slot)
         if (round % 4 == 0) { hand.out(); }
         CHECK(mac.start());
         // What is written to a card has that card's serial number in it, and the number of the block.
-        std::atomic<bool> play { true };
+        std::atomic<bool> play { true }, ends { false };
         std::vector<standin::Thread> threads;
         std::atomic<unsigned> well { 0 }, lost { 0 };
         for (int t = 0; t < 3; t++) {
@@ -1909,7 +2006,7 @@ TEST(people_play_with_the_slot)
                         if (write) { std::lock_guard hold(mac.board.lock); for (uint64_t b = 0; b < 4; b++) { for (uint32_t k = 0; k < 512; k += 4) { const uint32_t word = number ^ uint32_t(block + b) << 8; memcpy(&mac.board.model.caller.cpu[at + b * 512 + k], &word, 4); } } }
                         Io io(write, block, 4, at);
                         if (io.send(*card) != kIOReturnSuccess) { lost++; IOSleep(20); break; }
-                        CHECK(io.wait() && (io.status == kIOReturnSuccess || io.status == kIOReturnNoMedia));
+                        CHECK(io.wait() && (io.status == kIOReturnSuccess || io.status == kIOReturnNoMedia || (ends && io.status == kIOReturnNotAttached)));
                         (io.status == kIOReturnSuccess ? well : lost)++;
                         if (own() % 3 == 0) { IOSleep(own() % 200); }
                     }
@@ -1921,14 +2018,25 @@ TEST(people_play_with_the_slot)
         for (int i = 0; i < 25; i++) {
             static const uint32_t waits[] = { 0, 1, 20, 300, 1100, 4000, 9000 };
             IOSleep(waits[random() % 7]);
-            hand.out();
-            const uint32_t wait = waits[random() % 6];
-            if (wait) { IOSleep(wait); }
-            hand.in(int(random() % 4));
+            if (!nights || random() % 2) {
+                hand.out();
+                const uint32_t wait = waits[random() % 6];
+                if (wait) { IOSleep(wait); }
+                hand.in(int(random() % 4));
+            }
+            if (!nights) { continue; }
+            const uint64_t before = standin::micros;
+            mac.slot->sleepNow();
+            CHECK(standin::micros - before < 5 * kSecond);
+            mac.board.deaf = true;
+            IOSleep(waits[random() % 7]);
+            if (random() % 3 == 0) { hand.out(); IOSleep(waits[random() % 4]); if (random() % 4) { hand.in(int(random() % 4)); } else { mac.slot->wakeUp(); mac.board.deaf = false; IOSleep(waits[random() % 5]); hand.in(int(random() % 4)); } }
+            mac.board.deaf = false;
+            mac.slot->wakeUp();
         }
         IOSleep(5000);
         const uint64_t before = standin::micros;
-        if (round % 3 == 0) { mac.slot->systemWillShutdown(kIOMessageSystemWillPowerOff); }
+        if (round % 3 == 0) { ends = true; mac.slot->systemWillShutdown(kIOMessageSystemWillPowerOff); }
         CHECK(standin::micros - before < 3 * kSecond);
         play = false;
         for (auto &thread : threads) { thread.join(); }
@@ -1960,6 +2068,8 @@ TEST(people_play_with_the_slot)
     CHECK(good > 100 * rounds);
 }
 
+TEST(people_play_with_the_slot) { play(false); }
+
 // MARK: The end, and sleep
 
 /// Whenever the end comes, whatever the card does: at most 3 s, one completion for each request that was taken, and nothing reaches the card afterwards.
@@ -1971,7 +2081,7 @@ TEST(switching_off)
                 Mac mac;
                 if (fast) { makeFast(mac); }
                 CHECK(mac.start());
-                CHECK(mac.slot->inPowerPlane == 2 && mac.slot->powerState == 2 && mac.slot->powerStateCount == 3 && mac.slot->givenStates[2].capabilityFlags & kIOPMPreventSystemSleep && !(mac.slot->givenStates[1].capabilityFlags & kIOPMPreventSystemSleep));
+                CHECK(mac.slot->inPowerPlane == 2 && sleepsIfAsked(mac));
                 SDModel &model = mac.board.model;
                 mac.fill(0, 100 * 8, 7);
                 {
@@ -2019,32 +2129,34 @@ TEST(switching_off)
     CHECK(mac.write(5, 5) && mac.slot->acknowledged == 1);
 }
 
-/// It sleeps all the same: nothing is under way then, what waits is done afterwards, and the card may have been without power.
+/// Nothing is under way when it sleeps, and what waits is done afterwards. If the card was out meanwhile it is done by nobody, also if it is the same card.
 TEST(sleeps_all_the_same)
 {
     for (int fast = 0; fast < 2; fast++) {
-        for (uint32_t after : { 0, 100, 700, 3000 }) {
-            Mac mac;
-            if (fast) { makeFast(mac); }
-            CHECK(mac.start());
-            mac.fill(0, 100 * 8, 7);
-            std::vector<std::unique_ptr<Io>> all;
-            for (uint64_t i = 0; i < 60; i++) { all.push_back(std::make_unique<Io>(i % 3 != 0, i * 3000, i ? 8 : 2500, 0)); }
-            for (auto &io : all) { CHECK(io->send(*mac.disk) == kIOReturnSuccess); }
-            if (after) { standin::nap(after); }
-            CHECK(mac.slot->sleepNow() == kIOPMAckImplied);
-            const unsigned commands = mac.sent(18) + mac.sent(25);
-            { std::lock_guard hold(mac.board.lock); CHECK(!mac.board.model.mappedTo && !mac.board.model.line()); mac.board.model.detects = false; mac.board.model.pull(); }
-            IOSleep(100000);
-            CHECK(mac.sent(18) + mac.sent(25) == commands);
-            { std::lock_guard hold(mac.board.lock); mac.board.model.put(); }
-            CHECK(mac.slot->wakeUp() == kIOPMAckImplied);
-            for (auto &io : all) { CHECK(io->good()); }
-            if (getenv("SHOW")) { for (auto &line : takeLog()) { printf("    %s", line.c_str()); } }
-            // Asleep when the end comes
-            mac.slot->sleepNow();
-            mac.slot->systemWillShutdown(kIOMessageSystemWillPowerOff);
-            CHECK(mac.slot->acknowledged == 1);
+        for (bool out : { false, true }) {
+            for (uint32_t after : { 0, 100, 700, 3000 }) {
+                Mac mac;
+                if (fast) { makeFast(mac); }
+                CHECK(mac.start());
+                mac.fill(0, 100 * 8, 7);
+                std::vector<std::unique_ptr<Io>> all;
+                for (uint64_t i = 0; i < 60; i++) { all.push_back(std::make_unique<Io>(i % 3 != 0, i * 3000, i ? 8 : 2500, 0)); }
+                for (auto &io : all) { CHECK(io->send(*mac.disk) == kIOReturnSuccess); }
+                if (after) { standin::nap(after); }
+                CHECK(mac.slot->sleepNow() == kIOPMAckImplied);
+                const unsigned commands = mac.sent(18) + mac.sent(25);
+                { std::lock_guard hold(mac.board.lock); CHECK(!mac.board.model.mappedTo && !mac.board.model.line()); if (out) { mac.board.model.detects = false; mac.board.model.pull(); } }
+                IOSleep(100000);
+                CHECK(mac.sent(18) + mac.sent(25) == commands);
+                if (out) { std::lock_guard hold(mac.board.lock); mac.board.model.put(); }
+                CHECK(mac.slot->wakeUp() == kIOPMAckImplied);
+                for (auto &io : all) { CHECK(out ? io->wait() && (io->completions == 1) && (io->status == kIOReturnNoMedia || io->bytes == io->count * 512) : io->good()); }
+                CHECK(!out || all.back()->status == kIOReturnNoMedia);
+                // Asleep when the end comes
+                mac.slot->sleepNow();
+                mac.slot->systemWillShutdown(kIOMessageSystemWillPowerOff);
+                CHECK(mac.slot->acknowledged == 1);
+            }
         }
     }
 }
@@ -2243,6 +2355,726 @@ TEST(compares_with_the_callers_memory)
     hardware.release();
     memory->prepared = 0;
     memory->release();
+}
+
+// MARK: Nights
+
+/// 0: high speed at 3.3 V; 1: DDR50, what people get on a D0; 2: SDR104, with tuning
+static void makeKind(Mac &mac, int kind, bool external = true)
+{
+    if (kind) { makeFast(mac); }
+    if (kind == 1) { mac.board.node->removeProperty("modes"); }
+    mac.board.started(!external);
+}
+
+/// Going to sleep and waking, as the kernel has it: no interrupt while it sleeps, and five seconds at most on the way down. What the slot, the card and the host do meanwhile says `meanwhile`.
+struct Night {
+    Mac &mac;
+    uint64_t took = 0;                                      ///< setPowerState(), on the way down
+    explicit Night(Mac &mac) : mac(mac) {}
+    void sleep()
+    {
+        const uint64_t before = standin::micros;
+        CHECK(mac.slot->sleepNow() == kIOPMAckImplied);
+        took = standin::micros - before;
+        CHECK(took < 5 * kSecond);
+        mac.board.deaf = true;
+    }
+    void wake()
+    {
+        mac.board.deaf = false;
+        const uint64_t before = standin::micros;
+        CHECK(mac.slot->wakeUp() == kIOPMAckImplied && standin::micros - before < 1000);
+    }
+    void all(uint32_t milliseconds = 30000, const std::function<void(SDModel &)> &meanwhile = nullptr)
+    {
+        sleep();
+        if (meanwhile) { std::lock_guard hold(mac.board.lock); meanwhile(mac.board.model); }
+        if (milliseconds) { IOSleep(milliseconds); }
+        wake();
+    }
+};
+
+/// Requests of 8 blocks, each with its own blocks and its own memory: what becomes of them, and of the blocks.
+struct Batch {
+    Mac &mac;
+    std::vector<std::unique_ptr<Io>> all;
+    std::map<uint64_t, SDModel::Block> before;              ///< What was written to the card when remember() was called
+    explicit Batch(Mac &mac) : mac(mac) {}
+    /// `kinds`: 'r' or 'w' for each, in turn
+    void send(unsigned count, const char *kinds, uint64_t blocks = 8)
+    {
+        const size_t first = all.size();
+        for (size_t i = first; i < first + count; i++) {
+            const bool write = kinds[i % strlen(kinds)] == 'w';
+            if (write) { mac.fill(i * 8192, blocks, uint32_t(i + 77)); }
+            all.push_back(std::make_unique<Io>(write, 1000 + i * 5000, blocks, i * 8192));
+            const IOReturn result = all.back()->send(*mac.disk);
+            CHECK(result == kIOReturnSuccess || result == kIOReturnNoMedia);
+        }
+    }
+    void remember() { std::lock_guard hold(mac.board.lock); before = mac.board.model.written; }
+    unsigned over() const { return unsigned(std::count_if(all.begin(), all.end(), [](auto &io) { return io->completions > 0; })); }
+    /// Each ended well, once, and its data are right.
+    void good() { for (auto &io : all) { CHECK(io->good() && mac.holds(io->memory->at, io->block, io->count)); } }
+    /// Each ended once: well, and then its data were right on the card that is `contents`; or with "no media" and nothing of it done. The first `may` of those may have got something to the card.
+    void lost(size_t may = 0)
+    {
+        size_t bad = 0;
+        for (auto &io : all) {
+            if (!io->accepted) { bad++; continue; }
+            CHECK(io->wait());
+            if (io->status == kIOReturnSuccess) { CHECK(!bad && io->bytes == io->count * 512); continue; }
+            CHECK(io->status == kIOReturnNoMedia && io->bytes == 0);
+            if (bad++ >= may && io->memory->direction == kIODirectionOut) {
+                for (uint64_t b = 0; b < io->count; b++) { CHECK(!before.count(io->block + b)); }
+            }
+        }
+        CHECK(all.empty() || bad > 0);
+    }
+};
+/// Whether the card with these contents has just these blocks
+static bool untouched(Mac &mac, int contents, const std::map<uint64_t, SDModel::Block> &wanted)
+{
+    std::lock_guard hold(mac.board.lock);
+    SDModel &model = mac.board.model;
+    return (model.medium == contents ? model.written : model.shelf[contents]) == wanted;
+}
+
+/// The two counts in the registry, if they come to these within two seconds
+static bool counts(Mac &mac, uint64_t wakes, uint64_t same)
+{
+    auto is = [&] { std::lock_guard hold(mac.slot->propertyLock); return mac.slot->number("Wakes") == wakes && mac.slot->number("Same Card After Wake") == same; };
+    for (int i = 0; i < 19 && !is(); i++) { IOSleep(100); }
+    return is();
+}
+
+/// Every row of the table: what has become of card and host in the sleep, with and without requests that wait, sent before the sleep and during it.
+TEST(what_the_sleep_has_done)
+{
+    enum Way { stays, seenToGo, pulled, sameAgain, changedElsewhere, other, hostWiped, bothWiped, silent, ways };
+    for (int kind = 0; kind < 3; kind++) for (int way = 0; way < ways; way++) for (const char *kinds : { "", "r", "w", "rw" }) for (bool external : { true, false }) {
+        if (kind == 2 && (way == silent || way == other) && !external) { continue; }
+        for (int follows : { 3, 0 }) {
+            if (follows == 0 && way != sameAgain && way != changedElsewhere) { continue; }
+            Mac mac;
+            makeKind(mac, kind, external);
+            Hand hand(mac, follows);
+            CHECK(mac.start() && mac.write(5, 100) && mac.read(5, 100));
+            BroadcomBCM2712SDCard *old = mac.disk;
+            old->retain();
+            Above *above = new Above(old);
+            SDModel &model = mac.board.model;
+            takeLog();
+            unsigned cuts, commands, asked, writes;
+            std::atomic<uint64_t> goneAt { 0 }, cutAt { 0 };
+            standin_logged = [&](const std::string &line) { if (line.find("GONE") != std::string::npos) { goneAt = standin::micros.load(); } };
+            Batch batch(mac);
+            Night night(mac);
+            night.sleep();
+            CHECK(night.took < 1000);                       // nothing is under way, and nothing waits for a fixed time
+            batch.remember();
+            {
+                std::lock_guard hold(mac.board.lock);
+                cuts = model.cuts;
+                model.pinsChange = [&](uint32_t from, uint32_t to) { if (from & 0x10 && !(to & 0x10) && !cutAt) { cutAt = mac.board.start + model.now; } };
+                if (way == seenToGo) { model.sayRemoved(); model.writePins(model.readPins()); }
+                if (way == pulled || way == sameAgain || way == changedElsewhere || way == other) { model.pull(); }
+                if (way == sameAgain) { model.put(); }
+                if (way == changedElsewhere) { model.put(0x3456, 1); }
+                if (way == other) { model.put(0x7777, 2); }
+                if (way == hostWiped || way == bothWiped) { model.loseHost(); }
+                if (way == bothWiped) { model.loseCard(); }
+                if (way == silent) { model.silentFrom = model.now; }
+            }
+            if (*kinds) { batch.send(20, kinds); }          // the kernel's own threads go on until the processor stops, and programs run again before the driver
+            commands = mac.sent(18) + mac.sent(25) + mac.sent(0);
+            asked = mac.sent(13);
+            writes = mac.sent(25);
+            IOSleep(30000);
+            CHECK(batch.over() == 0 && mac.sent(13) == asked && mac.sent(18) + mac.sent(25) + mac.sent(0) == commands);
+            const uint64_t woke = standin::micros;
+            night.wake();
+            CHECK(counts(mac, 1, way == stays || way == seenToGo));          // also while the card is still being asked
+            if (way == stays || way == seenToGo) {
+                if (!*kinds) { IOSleep(500); CHECK(mac.sent(13) == asked + 1 && mac.sent(18) + mac.sent(25) + mac.sent(0) == commands); }
+                batch.good();
+                CHECK(without(takeLog()).empty() && mac.newest() == old && old->terminated == 0 && above->offline == 0);
+                { std::lock_guard hold(mac.board.lock); CHECK(model.cuts == cuts && model.low() == (kind != 0)); }
+                CHECK(mac.write(50, 10) && mac.read(5, 100));
+            } else {
+                batch.lost();
+                CHECK(standin::waitFor(above, 12 * kSecond, [&] { return external ? old->terminated > 0 : above->offline > 0; }));
+                const uint64_t gone = goneAt - woke;
+                // At 1.8 V a card that has just got its power hears nothing, and one that is silent is asked for ten seconds.
+                const bool slow = way == silent || ((way == sameAgain || way == changedElsewhere || way == other) && kind);
+                CHECK(slow ? gone >= 10 * kSecond && gone < 10600000 : gone < 500000);
+                CHECK(mac.sent(25) == writes && (!cutAt || cutAt >= goneAt));
+                const bool there = way != pulled && way != silent;
+                const int contents = way == changedElsewhere ? 1 : way == other ? 2 : 0;
+                CHECK(untouched(mac, contents, contents ? std::map<uint64_t, SDModel::Block>() : batch.before) && untouched(mac, 0, batch.before));
+                if (there) {                                // what is in the slot is a new disk, whichever card it is
+                    if (mac.newest() == old || !mac.disk) { CHECK(shows(mac)); }
+                    CHECK(mac.disk && mac.disk != old && mac.read(5, 100) && mac.write(300, 10) && mac.disk->word("AppleNANDStatus") == "(none)");
+                } else {
+                    IOSleep(8000);
+                    CHECK(mac.newest() == nullptr || mac.disk == old);
+                }
+                const auto log = takeLog();
+                CHECK(lines(log, "the card is GONE") == 1 && lines(log, way == hostWiped || way == bothWiped ? "the host is not as it was left" : "after the sleep it does not answer at its address") == 1);
+                CHECK(lines(log, "there is no disk") == 0 && lines(log, "3456") == 0);
+                Io late(true, 5, 5, 0);
+                CHECK(late.send(*old) == kIOReturnNoMedia);
+            }
+            standin_logged = nullptr;
+            { std::lock_guard hold(mac.board.lock); model.pinsChange = nullptr; }
+            mac.stop();
+            above->release();
+            old->release();
+        }
+    }
+}
+
+/// The slot's switch bounces, with the card in place, and the host takes back the card's clock and its own bit for the power: in the sleep, up to a second before it, at both times, and while
+/// the card is asked. The card still knows its address, so it is the same disk. If it was really out the line in the log says that, and not that the host had no power.
+TEST(the_switch_bounces)
+{
+    for (int kind = 0; kind < 3; kind++) for (uint32_t before : { ~0u, 0u, 1u, 300u, 900u }) for (int in = 0; in < 4; in++) for (const char *kinds : { "", "rw" }) for (bool writeBack : { true, false }) {
+        if (before == ~0u && !in) { continue; }
+        Mac mac;
+        makeKind(mac, kind);
+        Hand hand(mac, 1);
+        SDModel &model = mac.board.model;
+        model.waitsForWriteBack = writeBack;
+        CHECK(mac.start() && mac.write(5, 100) && mac.read(5, 100));
+        IOSleep(10);                                        // from here on it is known when the card is looked at by itself
+        BroadcomBCM2712SDCard *old = mac.disk;
+        takeLog();
+        const unsigned cuts = model.cuts;
+        { std::lock_guard hold(mac.board.lock); model.takesBack = true; if (before != ~0u) { model.bounce(); } }
+        if (before && before != ~0u) { IOSleep(before); }
+        Night night(mac);
+        Batch batch(mac);
+        night.sleep();
+        batch.remember();
+        if (in) { std::lock_guard hold(mac.board.lock); if (in == 3) { model.pull(); model.put(0x3456, 1); } else { model.bounce(); } if (in == 2) { model.faults = { { Fault::noAnswer, 13, 3 } }; } }
+        if (*kinds) { batch.send(6, kinds); }
+        IOSleep(10000);
+        night.wake();
+        if (in == 2) { standin::nap(15000); std::lock_guard hold(mac.board.lock); CHECK(!model.faults.empty() && model.faults[0].times > 0); model.bounce(); }     // it has lost two answers by then
+        const auto what = takeLog();
+        if (in != 3) {
+            batch.good();
+            CHECK(counts(mac, 1, 1) && model.cuts == cuts && mac.newest() == old && old->terminated == 0 && lines(takeLog(), "GONE") + lines(what, "GONE") == 0);
+            CHECK(mac.write(50, 10) && mac.read(5, 100));
+        } else {
+            batch.lost();
+            CHECK(counts(mac, 1, 0) && untouched(mac, 1, {}));
+            IOSleep(11000);
+            auto log = takeLog();
+            log.insert(log.end(), what.begin(), what.end());
+            CHECK(lines(log, "GONE: after the sleep it does not answer at its address") == 1 && lines(log, "the host is not as it was left") == 0);
+        }
+    }
+}
+
+/// The card is gone, and macOS takes its time with each request that ends: those that are left end before the machine sleeps, if that is possible in time, also when the card is only
+/// found gone after a wake and the next sleep comes at once.
+TEST(requests_of_a_card_that_is_gone_end_before_the_sleep)
+{
+    for (int kind = 0; kind < 2; kind++) for (bool asleep : { false, true }) for (uint32_t each : { 0u, 50u, 400u }) {
+        Mac mac;
+        makeKind(mac, kind);
+        Hand hand(mac, 3);
+        CHECK(mac.start() && mac.write(5, 20));
+        SDModel &model = mac.board.model;
+        takeLog();
+        Batch batch(mac);
+        Night night(mac);
+        auto slowly = [&] { for (auto &io : batch.all) { io->then = [each](Io &) { if (each) { IOSleep(each); } }; } };
+        if (asleep) {
+            night.sleep();
+            { std::lock_guard hold(mac.board.lock); model.pull(); }
+            batch.send(20, "rw");
+            slowly();
+            IOSleep(5000);
+            night.wake();
+        } else {
+            { std::lock_guard hold(mac.board.lock); model.pull(); }
+            batch.send(20, "rw");
+            slowly();
+        }
+        CHECK(batch.all[0]->accepted && standin::waitFor(&*batch.all[0], 12 * kSecond, [&] { std::lock_guard hold(standin::logLock); return says(standin::lines, "GONE"); }));
+        IOSleep(1);
+        unsigned reads = 0;
+        night.sleep();
+        const unsigned over = batch.over(), taken = unsigned(std::count_if(batch.all.begin(), batch.all.end(), [](auto &io) { return io->accepted; }));
+        reads = mac.board.reads;
+        CHECK(each < 400 ? over == taken : over < taken && over > 5);
+        IOSleep(5000);
+        CHECK(batch.over() <= over + 1 && mac.board.reads == reads);
+        night.wake();
+        for (auto &io : batch.all) { if (io->accepted) { CHECK(io->wait() && io->status == kIOReturnNoMedia); } }
+        IOSleep(500);
+    }
+}
+
+/// An empty slot, and one whose card was ejected: what is put in during the sleep shows as if it had been put in while awake. What stays ejected does not come back by a sleep.
+TEST(a_slot_that_serves_nobody_sleeps)
+{
+    for (int kind = 0; kind < 2; kind++) for (int follows : { 1, 2, 3 }) for (int way = 0; way < 4; way++) {
+        if (way == 3 && follows == 2) { continue; }         // a pin remembers nothing: what was exchanged between two looks at it nobody can know
+        Mac mac;
+        makeKind(mac, kind);
+        Hand hand(mac, follows);
+        if (way == 0) { hand.out(); }                       // empty; ejected and stays; ejected and taken out; ejected and exchanged
+        CHECK(mac.start());
+        if (way) { CHECK(mac.write(5, 5) && mac.disk->doEjectMedia() == kIOReturnSuccess); }
+        if (way == 2) { hand.out(); }
+        IOSleep(3000);
+        mac.newest();
+        takeLog();
+        const unsigned commands = mac.sent(0) + mac.sent(8) + mac.sent(13);
+        for (int i = 0; i < 3; i++) { Night(mac).all(5000); IOSleep(way == 1 ? 3000 : 100); }
+        CHECK(mac.sent(0) + mac.sent(8) + mac.sent(13) == commands && without(takeLog()).empty() && counts(mac, 0, 0));       // there was no card that was served
+        if (way == 1) { continue; }
+        if (way != 3 && kind) { Night(mac).all(5000, [](SDModel &model) { model.loseHost(); }); }      // with nobody to serve it does not matter what the host has lost
+        Night(mac).all(5000, [&](SDModel &model) { if (way == 3) { model.pull(); } model.put(0x5001, 1); });
+        CHECK(shows(mac) && mac.write(6, 5) && mac.read(6, 5) && hand.written(1) == 5 && counts(mac, 0, 0));
+        Night(mac).all(5000);
+        CHECK(counts(mac, 1, 1));
+    }
+}
+
+/// Amid reads and writes, also while the card stores: the piece comes to its end, nothing else begins, and all goes on afterwards. A card that answers costs no time.
+TEST(goes_down_amid_requests)
+{
+    for (int kind = 0; kind < 3; kind++) for (const char *kinds : { "r", "w", "rw" }) for (uint64_t stores : { 0ull, 300000ull, 1900000ull, 3000000ull }) {
+        if (stores && kinds[0] == 'r' && !kinds[1]) { continue; }
+        for (uint32_t after = 0; after < 1500; after += stores ? 331 : 67) {
+            Mac mac;
+            makeKind(mac, kind);
+            CHECK(mac.start());
+            SDModel &model = mac.board.model;
+            { std::lock_guard hold(mac.board.lock); model.storesFor = stores; }
+            takeLog();
+            Batch batch(mac);
+            batch.send(stores ? 6 : 30, kinds, stores ? 8 : 16);
+            if (after) { standin::nap(after); }
+            const unsigned writes = mac.sent(25);
+            Night night(mac);
+            night.sleep();
+            CHECK(night.took < 20000 + (stores ? stores + stores / 8 : 0) && mac.sent(25) <= writes + 1);
+            const unsigned over = batch.over(), moved = mac.sent(18) + mac.sent(25), asked = mac.sent(13);
+            { std::lock_guard hold(mac.board.lock); CHECK(!model.mappedTo && !model.isStuck() && !model.storing()); }
+            IOSleep(20000);
+            CHECK(batch.over() == over && mac.sent(18) + mac.sent(25) == moved && mac.sent(13) == asked);
+            night.wake();
+            batch.good();
+            CHECK(mac.sent(25) == unsigned(std::count_if(batch.all.begin(), batch.all.end(), [](auto &io) { return io->memory->direction == kIODirectionOut; })));     // none was sent twice
+            CHECK(without(takeLog()).size() <= 1);          // the line about the first read
+        }
+    }
+}
+
+/// A card that hangs in a read or a write, one that stores for ever, and a host that does not come out of its reset: the machine sleeps after five seconds, and the request stays open, with
+/// its memory. They go on during the sleep, right after the wake, or never; and then nothing late happens. If the card was pulled out meanwhile the request ends with an error.
+TEST(hangs_across_a_sleep)
+{
+    enum { read, write, stores, hostRead, hostWrite, hostReadSlowly, whats };
+    enum { inTheSleep, afterTheWake, never, pulledOut, wiped, whens };
+    for (int kind = 0; kind < 3; kind++) for (int what = 0; what < whats; what++) for (int when = 0; when < whens; when++) for (uint32_t sooner : { 100u, 3000u }) {
+        const bool writes = what == write || what == stores || what == hostWrite, host = what >= hostRead;
+        Mac mac;
+        makeKind(mac, kind);
+        Hand hand(mac, 3);
+        CHECK(mac.start() && mac.write(5, 20));
+        SDModel &model = mac.board.model;
+        takeLog();
+        {
+            std::lock_guard hold(mac.board.lock);
+            if (what == stores) { model.storesFor = ~0ull; } else { model.neverEnds = writes ? 25 : 18; }
+            if (host) { model.resets = false; }
+        }
+        Batch batch(mac);
+        batch.send(5, writes ? "wr" : "rw");
+        IOSleep(sooner);
+        Night night(mac);
+        night.sleep();
+        CHECK(night.took > 500000 && batch.over() == 0);    // it was waited for, and then not
+        const Io &first = *batch.all[0];
+        CHECK(first.memory->prepared == 1);                 // kept, whoever still uses it
+        { std::lock_guard hold(mac.board.lock); CHECK(model.isStuck() == host && (model.mappedTo != 0) == host && (!host || model.mappedFrom == first.memory->at)); }
+        CHECK(without(takeLog()).size() == 1);              // that the time was over, its own or the one before the sleep
+        batch.remember();
+        const unsigned cuts = model.cuts, sent = mac.sent(25);
+        auto goesOn = [&] { std::lock_guard hold(mac.board.lock); model.storesFor = 0; model.storesStill(20000); model.goOn(); };
+        if (when != wiped) { IOSleep(5000); }               // that one is short: the card may still be storing when it is looked for anew
+        if (when == inTheSleep) { goesOn(); }
+        if (when == pulledOut) { hand.out(); goesOn(); }
+        if (when == wiped) { std::lock_guard hold(mac.board.lock); model.loseHost(); model.resets = true; model.neverEnds = 0; if (what == stores) { model.storesFor = 0; model.storesStill(1000); } }
+        IOSleep(when == wiped ? 20 : 5000);
+        CHECK(batch.over() == 0 && first.memory->prepared == 1 && mac.sent(25) == sent);
+        night.wake();
+        if (when == afterTheWake) { IOSleep(1500); CHECK(batch.over() == 0); goesOn(); }
+        const auto log = [&] { for (auto &io : batch.all) { io->wait(); } IOSleep(100); return takeLog(); }();
+        if (when == inTheSleep || when == afterTheWake) {
+            batch.good();
+            CHECK(model.cuts == cuts && lines(log, "GONE") == 0 && mac.read(5, 20) && batch.all[0]->ended <= batch.all[1]->ended);     // before anything that waits
+        } else if (when == pulledOut) {
+            batch.lost(1);
+            CHECK(lines(log, "GONE") == 1 && untouched(mac, 0, batch.before));
+        } else if (when == wiped) {                         // the card may have been out or not; if not, it may have got a part of the write, and its power is not cut too soon
+            batch.lost(1);
+            CHECK(lines(log, "GONE: after the sleep the host is not as it was left") == 1 && shows(mac) && mac.read(5, 20) && mac.write(700, 5));
+        } else if (host) {                                  // nobody can ask the card: as with such a host while it is awake, after the ten seconds
+            batch.lost(1);
+            CHECK(lines(log, "GONE: the host does not come out of its reset") == 1);
+        } else {                                            // it answers, so it is the same card; and then it is one that hangs, as while it is awake
+            for (auto &io : batch.all) { CHECK(io->completions == 1 && io->status != kIOReturnInvalid); }
+            CHECK(batch.all[0]->status == kIOReturnIOError);
+        }
+        CHECK(lines(log, "the machine goes to sleep, and after") == 0);
+        // Nothing late: what the card has now it has for good, and no memory is used any more.
+        std::map<uint64_t, SDModel::Block> now;
+        { std::lock_guard hold(mac.board.lock); now = model.written; CHECK(!model.mappedTo); }
+        if (when != never) { continue; }
+        goesOn();
+        IOSleep(20000);
+        if (batch.over() == batch.all.size()) { CHECK(untouched(mac, 0, now)); }
+        if (host) {
+            mac.stop();
+            CHECK(mac.board.buffers == 1 && mac.board.prepared == 1);
+            mac.board.buffer->complete();                   // the tests clean up after themselves
+            mac.board.buffer->release();
+        }
+    }
+}
+
+/// While a card is looked for, at each moment of it; also one that never becomes ready. The search begins anew afterwards.
+TEST(goes_down_while_it_looks)
+{
+    for (int kind = 0; kind < 2; kind++) for (bool slow : { false, true }) for (uint32_t after = 0; after < 2600; after += 90) {
+        Mac mac;
+        makeKind(mac, kind);
+        Hand hand(mac, 3);
+        hand.out();
+        CHECK(mac.start());
+        takeLog();
+        if (slow) { std::lock_guard hold(mac.board.lock); mac.board.model.looksUntilReady = 1 << 30; }
+        hand.in(1);
+        if (after) { IOSleep(after); }
+        Night night(mac);
+        for (int i = 0; i < 4; i++) {                       // and again before it is through
+            night.sleep();
+            CHECK(night.took < kSecond / 2);
+            const unsigned commands = mac.sent(0) + mac.sent(8);
+            IOSleep(10000);
+            CHECK(mac.sent(0) + mac.sent(8) == commands);
+            night.wake();
+            if (i < 3) { IOSleep(60); }
+        }
+        if (slow) { std::lock_guard hold(mac.board.lock); mac.board.model.looksUntilReady = 3; }
+        if (!mac.newest()) { CHECK(shows(mac, 30)); }
+        const auto log = takeLog();
+        CHECK(mac.disk && mac.write(6, 5) && mac.read(6, 5) && hand.written(1) == 5 && lines(log, "GONE") == 0 && lines(log, "there is no disk") == 0);
+    }
+}
+
+/// While a card is ejected, with writes that wait, or one that is busy by itself: whoever ejects gets an answer, and afterwards the card is at rest.
+TEST(goes_down_while_it_ejects)
+{
+    for (int kind = 0; kind < 2; kind++) for (int way = 0; way < 3; way++) for (uint32_t after = 0; after < 4000; after += after < 1000 ? 130 : 700) {
+        Mac mac;
+        makeKind(mac, kind);
+        CHECK(mac.start());
+        SDModel &model = mac.board.model;
+        Batch batch(mac);
+        if (way == 1) { batch.send(20, "w"); }
+        if (way == 2) { std::lock_guard hold(mac.board.lock); model.busyByItself(1000000); }
+        std::atomic<bool> back { false };
+        standin::Thread other([&] { CHECK(mac.disk->doEjectMedia() == kIOReturnSuccess); back = true; standin::wake(&back); });
+        if (after) { standin::nap(after); }
+        Night night(mac);
+        night.all(20000);
+        CHECK(standin::waitFor(&back, 20 * kSecond, [&] { return back.load(); }));
+        other.join();
+        batch.good();
+        std::lock_guard hold(mac.board.lock);
+        CHECK(!model.low() && !model.storing() && (model.readPins() & 0x18) == 0x10);
+    }
+}
+
+/// A card that has fallen silent is being brought back, or is on its way to a slower mode: it comes to an end. What was not back before the sleep and has no address any more was out.
+TEST(goes_down_while_it_is_brought_back)
+{
+    unsigned same = 0, gone = 0;
+    for (int kind = 0; kind < 3; kind++) for (int what = 0; what < 3; what++) for (uint32_t after = 0; after < 4000; after += after < 200 ? 20 : 310) {
+        const bool steps = what == 2;                       // silent for 3.5 s from the middle of a transfer on, or for 8 s from before it; or its lines fail in the mode that it is in
+        if (steps && !kind) { continue; }
+        Mac mac;
+        makeKind(mac, kind);
+        Hand hand(mac, 3);
+        CHECK(mac.start() && mac.write(5, 20));
+        SDModel &model = mac.board.model;
+        const uint32_t function = model.function();
+        takeLog();
+        {
+            std::lock_guard hold(mac.board.lock);
+            if (steps) { model.damages = [&model, function](int, uint32_t f, uint32_t mhz) { return model.low() && f == function && mhz > 250; }; }
+            else { model.silentFrom = model.now + (what ? 0 : 50); model.silentUntil = model.now + (what ? 8000000 : 3500000); }
+        }
+        Batch batch(mac);
+        batch.send(10, "wr");
+        if (after) { IOSleep(after); }
+        BroadcomBCM2712SDCard *old = mac.disk;
+        old->retain();
+        Night night(mac);
+        for (int i = 0; i < 3; i++) { night.all(i * 700); standin::nap(300); }
+        for (auto &io : batch.all) { CHECK(io->wait()); }
+        const auto log = takeLog();
+        if (lines(log, "GONE")) {                           // we had cut its power ourselves, and it was not back in time
+            CHECK(!steps && after > 900 && lines(log, "GONE") == 1);
+            batch.lost(1);
+            if (mac.newest() == old || !mac.disk) { CHECK(shows(mac, 20)); }
+            CHECK(mac.disk && mac.disk != old);
+            gone++;
+        } else {
+            batch.good();
+            CHECK(mac.newest() == old);
+            same++;
+        }
+        { std::lock_guard hold(mac.board.lock); model.damages = [](int, uint32_t, uint32_t) { return false; }; }
+        CHECK(mac.write(600, 20) && mac.read(600, 20));
+        old->release();
+    }
+    printf("  %u times it was the same card, %u times it was out\n", same, gone);
+    CHECK(same > 40 && gone > 10);
+}
+
+/// Twenty sleeps while people write and compare; then fifty with nothing asked: one question to the card each, no cut of its power, no change of the mode, no line in the log.
+TEST(a_whole_night)
+{
+    for (int kind = 0; kind < 3; kind++) {
+        Mac mac;
+        makeKind(mac, kind);
+        CHECK(mac.start() && mac.read(5, 5));
+        SDModel &model = mac.board.model;
+        const unsigned cuts = model.cuts;
+        const uint32_t function = model.function();
+        takeLog();
+        std::atomic<bool> writes { true };
+        std::vector<standin::Thread> threads;
+        for (uint64_t t = 0; t < 3; t++) {
+            threads.emplace_back([&, t] {
+                for (uint64_t i = 0; writes; i++) {
+                    const uint64_t block = (t + 1) * 10000 + i % 50 * 40, at = t * 0x40000;
+                    mac.fill(at, 40, uint32_t(t * 1000 + i));
+                    Io write(true, block, 40, at), read(false, block, 40, at + 0x20000);
+                    CHECK(write.run(*mac.disk) && read.run(*mac.disk) && mac.holds(at, block, 40) && mac.holds(at + 0x20000, block, 40));
+                    if (i % 4 == t) { IOSleep(uint32_t(i % 7 * 30)); }
+                }
+            });
+        }
+        Night night(mac);
+        for (uint32_t i = 0; i < 20; i++) { night.all(i % 3 * 40000); IOSleep(i % 5 * 130 + 1); }
+        writes = false;
+        for (auto &thread : threads) { thread.join(); }
+        CHECK(takeLog().empty());
+        night.all(0);                                       // from here on it is known when the slot's thread looks at the card by itself
+        IOSleep(10);
+        const unsigned asked = mac.sent(13), moved = mac.sent(18) + mac.sent(25);
+        size_t trace;
+        { std::lock_guard hold(mac.board.lock); trace = size_t(std::count_if(model.trace.begin(), model.trace.end(), [](auto &e) { return e.kind == 'w' && (e.a == 0x2c || e.a == 0x28 || e.a == 0x3c); })); }
+        for (uint32_t i = 0; i < 50; i++) {
+            night.all(600000);
+            CHECK(night.took < 1000);
+            IOSleep(400);
+        }
+        CHECK(mac.sent(13) == asked + 50 && mac.sent(18) + mac.sent(25) == moved && model.cuts == cuts && model.function() == function && takeLog().empty());
+        { std::lock_guard hold(mac.board.lock); CHECK(trace == size_t(std::count_if(model.trace.begin(), model.trace.end(), [](auto &e) { return e.kind == 'w' && (e.a == 0x2c || e.a == 0x28 || e.a == 0x3c); }))); }
+        // One right after the other
+        Batch batch(mac);
+        batch.send(30, "rw", 16);
+        for (uint32_t i = 0; i < 40; i++) { night.all(0); if (i % 3) { standin::nap(i * 40); } }
+        batch.good();
+        CHECK(takeLog().empty() && mac.read(5, 5));
+    }
+}
+
+/// The card loses answers after the wake, one, two or some more, also while the switch and the host say that it was taken out: an answer outweighs them, and it is the same disk.
+TEST(one_lost_answer_proves_nothing)
+{
+    for (int kind = 0; kind < 3; kind++) for (int times : { 1, 2, 3, 7, 30 }) for (int says : { 0, 1, 2 }) for (Fault::Kind how : { Fault::noAnswer, Fault::badCRC, Fault::silent }) {
+        if (says == 2 && times > 3) { continue; }           // then nothing is in the slot, by all that can be known
+        Mac mac;
+        makeKind(mac, kind);
+        Hand hand(mac, 3);
+        CHECK(mac.start() && mac.write(5, 20));
+        SDModel &model = mac.board.model;
+        const unsigned cuts = model.cuts;
+        takeLog();
+        Batch batch(mac);
+        Night night(mac);
+        night.sleep();
+        batch.send(4, "wr");
+        {
+            std::lock_guard hold(mac.board.lock);
+            model.faults = { { how, 13, times } };
+            if (says) { model.sayRemoved(); }
+            if (says == 2) { model.neverInserted = true; }
+        }
+        IOSleep(10000);
+        night.wake();
+        batch.good();
+        CHECK(model.cuts == cuts && mac.newest() && mac.disk->terminated == 0 && lines(takeLog(), "GONE") == 0);
+        std::lock_guard hold(mac.board.lock);
+        model.neverInserted = false;
+        model.faults.clear();
+    }
+}
+
+/// Dark wakes of two seconds each, and a card that never answers: it is gone after ten seconds of time awake, not after ten in one wake, and not by the time asleep. One that answers after
+/// seven is the same disk, and nothing was done for anybody before.
+TEST(the_limit_counts_over_the_wakes)
+{
+    for (int kind = 0; kind < 3; kind++) for (bool answers : { false, true }) for (bool before : { false, true }) {
+        Mac mac;
+        makeKind(mac, kind);
+        CHECK(mac.start() && mac.write(5, 20));
+        SDModel &model = mac.board.model;
+        const unsigned cuts = model.cuts;
+        takeLog();
+        Batch batch(mac);
+        Night night(mac);
+        if (before) {                                       // it has been silent for a while when the machine goes to sleep, and was not asked for so long that its power is cut
+            { std::lock_guard hold(mac.board.lock); model.silentFrom = model.now; }
+            batch.send(4, "rw");
+            IOSleep(700);
+        }
+        night.sleep();
+        if (!before) { std::lock_guard hold(mac.board.lock); model.silentFrom = model.now; }
+        IOSleep(900000);
+        if (!before) { batch.send(4, "rw"); }
+        const unsigned moved = mac.sent(25) + mac.sent(18);
+        uint64_t awake = before ? 700000 : 0;
+        int wakes = 0;
+        while (wakes < 10 && !batch.over()) {
+            wakes++;
+            if (wakes == 4 && answers) { std::lock_guard hold(mac.board.lock); model.silentFrom = ~0ull; }
+            night.wake();
+            const uint64_t from = standin::micros;
+            standin::waitFor(&*batch.all[0], 2 * kSecond, [&] { return batch.over() > 0; });
+            awake += standin::micros - from;
+            if (batch.over()) { break; }
+            CHECK(mac.sent(25) + mac.sent(18) == moved && model.cuts == cuts);
+            night.sleep();
+            CHECK(night.took < 200000);                     // nobody waits for it now: the question stays open
+            IOSleep(900000);
+        }
+        if (answers) { CHECK(wakes == 4); batch.good(); CHECK(model.cuts == cuts && lines(takeLog(), "GONE") == 0); continue; }
+        batch.lost();
+        CHECK((wakes == 5 || wakes == 6) && awake >= 9600000 && awake < 10600000);
+        IOSleep(5000);
+        CHECK(lines(takeLog(), "GONE") == 1);
+    }
+}
+
+/// The end of the system, or of this driver, while the machine goes to sleep, sleeps, and right after the wake, with and without a card that answers. Each request ends once.
+TEST(the_end_around_a_sleep)
+{
+    for (int kind = 0; kind < 3; kind++) for (bool stop : { false, true }) for (int when = 0; when < 4; when++) for (int what = 0; what < 6; what++) {
+        Mac mac;
+        makeKind(mac, kind);
+        Hand hand(mac, 3);
+        CHECK(mac.start() && mac.write(5, 20));
+        SDModel &model = mac.board.model;
+        takeLog();
+        Batch batch(mac);
+        {
+            std::lock_guard hold(mac.board.lock);
+            if (what == 1) { model.neverEnds = 1; }         // well; hangs; hangs with its host; silent; pulled out; the host is wiped
+            if (what == 2) { model.neverEnds = 1; model.resets = false; }
+        }
+        batch.send(6, "wr");
+        standin::nap(200);
+        Night night(mac);
+        std::atomic<uint64_t> slept { 0 };
+        const uint64_t began = standin::micros;
+        standin::Thread sleeper([&] { mac.slot->sleepNow(); slept = standin::micros - began + 1; standin::wake(&slept); });
+        if (when) { CHECK(standin::waitFor(&slept, 6 * kSecond, [&] { return slept > 0; })); IOSleep(3000); } else { standin::nap(100); }
+        {
+            std::lock_guard hold(mac.board.lock);
+            if (what == 3) { model.silentFrom = model.now; }
+            if (what == 4) { model.pull(); }
+            if (what == 5 && when) { model.loseHost(); }
+        }
+        const unsigned sent = mac.sent(25);
+        if (when >= 2) { mac.slot->wakeUp(); }
+        if (when == 3) { standin::nap(150); }
+        const uint64_t before = standin::micros;
+        if (stop) { mac.stop(); } else { mac.slot->systemWillShutdown(kIOMessageSystemWillPowerOff); }
+        CHECK(standin::micros - before < 3200000 + (stop ? 5 * kSecond : 0));
+        CHECK(standin::waitFor(&slept, 6 * kSecond, [&] { return slept > 0; }));
+        sleeper.join();
+        for (auto &io : batch.all) {
+            CHECK(io->wait());
+            if (io->status == kIOReturnSuccess && what < 4) { CHECK(mac.holds(io->memory->at, io->block, io->count)); }
+            CHECK(what || when > 0 || io->status == kIOReturnSuccess || io->status == kIOReturnNotAttached);
+        }
+        CHECK((what != 3 && what != 4 && !(what == 5 && when)) || when < 2 || mac.sent(25) == sent);
+        std::map<uint64_t, SDModel::Block> now;
+        { std::lock_guard hold(mac.board.lock); now = model.written; CHECK(!model.mappedTo && (model.readPins() & 0x10)); if (what != 3) { CHECK(!model.low()); } }
+        { std::lock_guard hold(mac.board.lock); model.goOn(); }
+        mac.slot->wakeUp();
+        IOSleep(20000);
+        CHECK(untouched(mac, 0, now));
+        mac.stop();
+        if (mac.board.buffers) {
+            CHECK(what == 2);
+            mac.board.buffer->complete();
+            mac.board.buffer->release();
+        }
+    }
+}
+
+TEST(people_play_while_it_sleeps_and_wakes) { play(true); }
+
+/// The slot's thread is held up by macOS, in a completion, for the whole sleep: the machine sleeps all the same, and the thread still asks before it does anything.
+TEST(held_up_for_the_whole_sleep)
+{
+    for (int kind = 0; kind < 2; kind++) for (int way = 0; way < 3; way++) {      // the card stays; it was changed elsewhere; the host was without power
+        const bool out = way == 1;
+        Mac mac;
+        makeKind(mac, kind);
+        CHECK(mac.start() && mac.write(5, 20));
+        SDModel &model = mac.board.model;
+        takeLog();
+        std::atomic<bool> inside { false }, go { false };
+        Io first(false, 5, 5, 0);
+        first.then = [&](Io &) { inside = true; standin::wake(&inside); standin::waitFor(&go, 100 * kSecond, [&] { return go.load(); }); };
+        CHECK(first.send(*mac.disk) == kIOReturnSuccess);
+        CHECK(standin::waitFor(&inside, kSecond, [&] { return inside.load(); }));
+        Batch batch(mac);
+        batch.send(4, "wr");
+        batch.remember();
+        Night night(mac);
+        night.sleep();
+        CHECK(night.took > 4 * kSecond && batch.over() == 0);
+        IOSleep(5000);
+        if (out) { std::lock_guard hold(mac.board.lock); model.pull(); model.put(0x3456, 1); }
+        if (way == 2) { std::lock_guard hold(mac.board.lock); model.loseHost(); }
+        IOSleep(5000);
+        const unsigned asked = mac.sent(13), cuts = model.cuts;
+        night.wake();
+        IOSleep(1000);
+        CHECK(mac.sent(13) == asked);
+        go = true;
+        standin::wake(&go);
+        CHECK(first.good());
+        if (way) { batch.lost(); CHECK(untouched(mac, out, out ? std::map<uint64_t, SDModel::Block>() : batch.before)); } else { batch.good(); CHECK(model.cuts == cuts); }
+        CHECK(lines(takeLog(), "the machine goes to sleep, and") == 1);
+    }
 }
 
 // MARK: SD::Hardware

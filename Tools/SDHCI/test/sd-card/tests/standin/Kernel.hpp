@@ -244,7 +244,7 @@ void OSSynchronizeIO();
 
 using IOPMPowerFlags = unsigned long;
 struct IOPMPowerState { unsigned long version; IOPMPowerFlags capabilityFlags, outputPowerCharacter, inputPowerRequirement; unsigned long staticPower, stateOrder, powerToAttain, timeToAttain, settleUpTime, timeToLower, settleDownTime, powerDomainBudget; };
-enum { kIOPMPowerStateVersion1 = 1, kIOPMPowerOn = 2, kIOPMDeviceUsable = 0x8000, kIOPMPreventSystemSleep = 0x10, kIOPMAckImplied = 0 };
+enum { kIOPMPowerStateVersion1 = 1, kIOPMPowerOn = 2, kIOPMDeviceUsable = 0x8000, kIOPMPreventSystemSleep = 0x10, kIOPMPreventIdleSleep = 0x40, kIOPMAckImplied = 0 };
 
 class IOService;
 using IOInterruptAction = void (*)(OSObject *target, void *refCon, IOService *nub, int source);
