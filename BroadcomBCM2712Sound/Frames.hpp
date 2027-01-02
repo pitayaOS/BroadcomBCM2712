@@ -17,19 +17,22 @@
 
 namespace Sound {
 
-/// A float of macOS's, given as its 32 bits, as 16 bits, rounded: 1 and all above it are the largest, what is no number is silence. Without floating point, which a kext does not have
-constexpr int32_t sample16(uint32_t bits)
+/// A float of macOS's, given as its 32 bits, times `factor`, as 16 bits, rounded once: 1 and all above it are the largest, what is no number is silence. Without floating point, which a kext does not have.
+/// `factor`: of the volume, 16 bits after the point, as in Loudness.hpp; at most 1, and without a word it is 1
+constexpr int32_t sample16(uint32_t bits, uint32_t factor = 1u << 16)
 {
     const uint32_t exponent = bits >> 23 & 0xff, fraction = bits & 0x7fffff;
     if (exponent == 0xff && fraction != 0) {
         return 0;
     }
-    int32_t size = 0x7fff;
-    if (exponent < 127) {
-        const uint32_t shift = 150 - exponent;              // 1.fraction, 24 bits, times 2 to the power of (exponent - 150)
-        size = shift > 40 ? 0 : static_cast<int32_t>(((0x800000ull | fraction) * 0x7fff + (1ull << (shift - 1))) >> shift);
+    uint64_t size = static_cast<uint64_t>(0x7fff) * factor;
+    uint32_t shift = 16;
+    if (exponent < 127) {                                   // 1.fraction, 24 bits, times 2 to the power of (exponent - 150)
+        size *= 0x800000u | fraction;                       // 15, 17 and 24 bits
+        shift += 150 - exponent;
     }
-    return bits >> 31 != 0 ? -size : size;
+    const int32_t rounded = shift > 56 ? 0 : static_cast<int32_t>((size + (1ull << (shift - 1))) >> shift);
+    return bits >> 31 != 0 ? -rounded : rounded;
 }
 
 class Frames

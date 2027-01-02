@@ -30,7 +30,7 @@
 | The picture at an HDMI port, 3840 x 2160 at 60 Hz | Experimental, D0 chip only |
 | The watchdog | Experimental, D0 chip only. It needs no boot argument |
 | The processor's clocks, the mailbox | Experimental, D0 chip only |
-| Sound over HDMI | Experimental, D0 chip only: macOS has the output and plays to it without an error. Whether it is heard is not known |
+| Sound over HDMI | Experimental, D0 chip only: what comes out of the port is right in recordings, with macOS's volume and mute. It is not tried with speakers |
 | Bluetooth's serial port and pins | Experimental, D0 chip only: the port runs at 3,000,000 baud, and a Bluetooth keyboard and mouse work |
 | The video decoder, with the helper built for 27 | Experimental, D0 chip only: the helper runs, and the small picture that is built into it comes out right. QuickTime Player plays 3840 x 2160 at 30 pictures a second with it. Safari decodes films with the processor there, as macOS 27 lets it use such a decoder only in a virtual machine: smooth up to 2560 x 1440 at 30 pictures a second |
 | The SD card slot | Experimental, D0 chip only: a card is read, also after the Pi has slept with it in the slot. Writing is not tried |

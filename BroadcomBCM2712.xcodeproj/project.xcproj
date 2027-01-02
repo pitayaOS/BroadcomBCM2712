@@ -756,7 +756,7 @@
         "MODULE_NAME": "io.xcr.BroadcomBCM2712Sound",
         "MODULE_START": "0",
         "MODULE_STOP": "0",
-        "MODULE_VERSION": "1.0.0d4",
+        "MODULE_VERSION": "1.0.0d6",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",

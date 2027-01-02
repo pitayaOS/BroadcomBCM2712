@@ -6,17 +6,19 @@ Sound over the Raspberry Pi 5's HDMI ports for macOS: an IOKit driver in C++, on
 
 **Sound that is heard needs [BroadcomBCM2712Display](BroadcomBCM2712Display.md).** The port belongs to that driver: it finds out whether the monitor takes sound, and sets up the port's part of it. This one has the ring of samples, and the channel of the DMA that brings them to the port.
 
-**Stereo only,** 16 bits, 48,000 and 44,100 Hz. **The device has no volume of its own: macOS plays at full level.** Turn the monitor or the amplifier down before the first sound.
+**Stereo only,** 16 bits, 48,000 and 44,100 Hz. macOS's volume and mute work. **At first the volume is at full level:** turn the monitor or the amplifier down before the first sound.
 
 ## What works
 
-On a Pi with a D0 chip, at HDMI 0:
+On a Pi with a D0 chip, at HDMI 0. "Works" is said by recordings of what comes out of the port; what a monitor or receiver makes of it is not tried with each:
 
 | What | State |
 |---|---|
 | Sound at 48,000 and 44,100 Hz, also short tones | Works |
+| macOS's volume and mute | Works: half the volume is 14 dB quieter and a quarter 24 dB, as macOS says it, mute is silent, and nothing clicks at a change |
 | Films with sound, also in Safari | Experimental |
 | Sound that goes on through another mode, the dark and the waking | Experimental |
+| Short sounds after a pause, after the display was dark, after a restart and after a sleep of the system | Works: whole from the beginning to the end, without a click. See "Between two sounds" |
 | A monitor that is pulled out and comes back while sound plays | Experimental |
 
 The rest:
@@ -96,16 +98,19 @@ It asks any driver that is built on Apple's class `IOWatchdog`, by the call in [
 | `the device tree's node is wrong, ...: no sound` | With the reason |
 | `somebody else uses the channel, ...: no sound` | Name another channel in the node |
 | `nobody guards what is touched for the first time (the watchdog: 0x...): no sound` | No watchdog driver, or none with a guard |
+| `port 0: the machine sleeps, and the sound has ended`, `port 0: the machine is awake` | Around each sleep of the whole machine |
 | `port 0 does not begin: 0x...` | The port does not take the sound now. Programs play on in silence, and the driver tries again. The line comes three times at most |
 | `the channel cannot be stopped, ...` | A fault: nothing is heard until the next start of macOS. Programs play on in silence |
 
-`ioreg -rc BroadcomBCM2712SoundEngine -d 1 -w 0` has counters. They are written when a sound has ended. `Channel Errors`, `Port Refused` and `Sound Written Late` should be 0. `Channel Stood` counts how often the DMA stood while macOS played; a sound that begins in the dark counts there, and that is right.
+`ioreg -rc BroadcomBCM2712SoundEngine -d 1 -w 0` has counters. They are written when a sound has ended, and when the channel begins while nobody plays. `Sound Starts` counts macOS's sounds, `Channel Begins` how often the DMA's channel began. `Channel Errors`, `Port Refused` and `Sound Written Late` should be 0. `Channel Stood` counts how often the DMA stood while macOS played; a sound that begins in the dark counts there, and that is right.
 
 ## How it works
 
 **The DMA goes round in a ring for ever.** It holds 15,360 frames, 320 milliseconds at 48,000 Hz, in four pieces. The channel takes the next word whenever the port asks for one. There is no interrupt: every 40 milliseconds the driver looks where the channel is, and tells macOS when the ring was at its beginning.
 
 **The words in the ring are finished frames** as IEC 60958 has them: the sample, the status bits, the parity, and a mark for left, right or the start of a block. So silence is not zeros, but frames with a silent sample. macOS gives floating point numbers; the driver turns them into 16 bits with whole numbers only.
+
+**Between two sounds the channel goes on with silence.** A receiver or monitor to which sound begins anew may need a second or more before it lets anything through, and a short sound is over by then. So the silence begins when the port is lit, and macOS's next sound joins in wherever the channel is in the ring. It ends before the machine sleeps, and when the driver goes.
 
 **N and CTS,** from which the monitor makes the sound's clock, are calculated for the clock that the port really has, and sent anew with each mode.
 
@@ -122,12 +127,13 @@ It asks any driver that is built on Apple's class `IOWatchdog`, by the call in [
 
 ## Known limits
 
+- **A short sound in the first seconds after a waking or a change of mode may not be heard:** the monitor finds the sound anew then.
 - After the waking it can take some seconds until there is sound again. A device that answers anew after the dark can need about 4: the port is lit twice for it.
 - 44,100 Hz is offered to macOS if the monitor takes 48,000 Hz with 16 bits. Whether it takes 44,100, too, is not looked at.
 - If the DMA stands while the screen is lit, there is a hole of that length. What a monitor plays then, silence or the last sample, is not known.
 - The channel has two bits, 8 and 9 of its first register, that the data sheet does not name. Linux sets them. The driver leaves them as they are, and sound comes all the same.
 - A channel that cannot be stopped keeps its memory, about 140 KB, until the next start, and plays silence. Otherwise it would read memory that belongs to somebody else by then.
-- The driver has no power management for the sleep of the whole machine.
+- Before the sleep of the whole machine the driver ends the sound, and begins anew after it. Tried on a D0 only.
 
 ## The recorded values
 

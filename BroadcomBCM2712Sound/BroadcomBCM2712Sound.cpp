@@ -12,6 +12,9 @@
 #include "../BroadcomBCM2712Watchdog/GuardCalls.h"
 
 #include <IOKit/audio/IOAudioDefines.h>
+#include <IOKit/audio/IOAudioLevelControl.h>
+#include <IOKit/audio/IOAudioToggleControl.h>
+#include <IOKit/audio/IOAudioTypes.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <libkern/libkern.h>
@@ -19,7 +22,7 @@
 #define Log(format, ...) IOLog("BroadcomBCM2712Sound: " format "\n", ##__VA_ARGS__)
 #define PiError(format, ...) ((void)printf("BroadcomBCM2712Sound: " format "\n", ##__VA_ARGS__))        // as in PiLog/PiLog.h: always on the serial port, too
 
-using Sound::Frames, Sound::Ring, Sound::SoundDMA;
+using Sound::Frames, Sound::Loudness, Sound::Ring, Sound::SoundDMA;
 
 OSDefineMetaClassAndStructors(BroadcomBCM2712Sound, IOAudioDevice)
 OSDefineMetaClassAndStructors(BroadcomBCM2712SoundEngine, IOAudioEngine)
@@ -40,8 +43,31 @@ bool BroadcomBCM2712Sound::initHardware(IOService *provider)
         setDeviceShortName("HDMI 1");
     }
     const bool isActive = engine != nullptr && activateAudioEngine(engine) == kIOReturnSuccess;
+    if (isActive) {
+        engine->retain();
+        _engine = engine;
+    }
     OSSafeReleaseNULL(engine);
     return isActive;
+}
+
+void BroadcomBCM2712Sound::free()
+{
+    OSSafeReleaseNULL(_engine);
+    IOAudioDevice::free();
+}
+
+/// IOAudioFamily comes with the gate. Between idle and active nothing is to be done
+IOReturn BroadcomBCM2712Sound::performPowerStateChange(IOAudioDevicePowerState from, IOAudioDevicePowerState to, UInt32 *)
+{
+    if (_engine != nullptr && from != to) {
+        if (to == kIOAudioDeviceSleep) {
+            _engine->sleeps();
+        } else if (from == kIOAudioDeviceSleep) {
+            _engine->wakes();
+        }
+    }
+    return kIOReturnSuccess;
 }
 
 #pragma mark - What it needs
@@ -56,6 +82,9 @@ BroadcomBCM2712SoundEngine *BroadcomBCM2712SoundEngine::make(IOService *port)
         port->retain();
         engine->_port = port;
         engine->_rate = 48'000;
+        engine->_wanted = engine->_level = Loudness::kFull;     // as it was before there was a volume, until macOS says what it has kept for this device
+        engine->_step = Loudness::kSteps;
+        engine->_restMinutes = kRestMinutes;
     }
     return engine;
 }
@@ -163,12 +192,42 @@ bool BroadcomBCM2712SoundEngine::initHardware(IOService *provider)
     setNumSampleFramesPerBuffer(Ring::kFrames);
     setClockIsStable(true);
     setSampleOffset(96);                                    // two milliseconds: what the port may have read ahead, and our caches
-    if (!Sound::addStereo(this, _family)) {
+    if (!Sound::addStereo(this, _family) || !addControls()) {
         return false;
     }
     tell();
     Log("port %u: 2 channels at 48000 and 44100 Hz, request %u", _number, _wire.request());
+    _ended = mach_absolute_time();
+    _timer->setTimeoutMS(kRestMilliseconds);                // rest() begins with the silence
     return true;
+}
+
+#pragma mark - Volume and mute
+
+/// Both for all channels together, which is what macOS's slider and the keys go by. macOS keeps what was chosen, and sets it at the next start
+bool BroadcomBCM2712SoundEngine::addControls()
+{
+    IOAudioControl *volume = IOAudioLevelControl::createVolumeControl(Loudness::kSteps, 0, Loudness::kSteps, static_cast<IOFixed>(Loudness::kQuietest * 65536), 0, kIOAudioControlChannelIDAll, kIOAudioControlChannelNameAll, 0, kIOAudioControlUsageOutput);
+    IOAudioControl *mute = IOAudioToggleControl::createMuteControl(false, kIOAudioControlChannelIDAll, kIOAudioControlChannelNameAll, 0, kIOAudioControlUsageOutput);
+    const bool isThere = volume != nullptr && mute != nullptr;
+    if (isThere) {
+        volume->setValueChangeHandler([](OSObject *owner, IOAudioControl *, SInt32, SInt32 is) -> IOReturn { auto *that = static_cast<BroadcomBCM2712SoundEngine *>(owner); that->take(is, that->_isMuted); return kIOReturnSuccess; }, this);
+        mute->setValueChangeHandler([](OSObject *owner, IOAudioControl *, SInt32, SInt32 is) -> IOReturn { auto *that = static_cast<BroadcomBCM2712SoundEngine *>(owner); that->take(that->_step, is != 0); return kIOReturnSuccess; }, this);
+    }
+    const bool isAdded = isThere && addDefaultAudioControl(volume) == kIOReturnSuccess && addDefaultAudioControl(mute) == kIOReturnSuccess;
+    OSSafeReleaseNULL(volume);
+    OSSafeReleaseNULL(mute);
+    return isAdded;
+}
+
+/// With the device's gate, as both handlers come. The channel and the clock go on in silence too
+void BroadcomBCM2712SoundEngine::take(int32_t step, bool isMuted)
+{
+    _step = step;
+    _isMuted = isMuted;
+    IOSimpleLockLock(_lock);
+    _wanted = isMuted ? 0 : Loudness::factor(step);
+    IOSimpleLockUnlock(_lock);
 }
 
 /// The timer goes first: then no tick() is on its way any more and none comes, and channel and port are this thread's alone. Disabled, it cannot be set again by a last tick() either. It is let go of only in free():
@@ -180,9 +239,33 @@ void BroadcomBCM2712SoundEngine::stop(IOService *provider)
         getWorkLoop()->removeEventSource(_timer);
     }
     IOAudioEngine::stop(provider);
-    if (takeEnd(true)) {                                    // what it has left to the timer. And if the port goes away while it plays, IOAudioDevice::willTerminate() sets it to "stopped" without a word to us
+    if (_lock != nullptr) {                                 // if the port goes away while it plays, IOAudioDevice::willTerminate() sets it to "stopped" without a word to us
+        IOSimpleLockLock(_lock);
+        _runs = false;
+        IOSimpleLockUnlock(_lock);
+    }
+    if (_channelIs != Channel::kStands) {
         end();
     }
+}
+
+/// The channel must not read memory while that sleeps, and nobody knows what the port is when it wakes: so it all ends here, and begins anew
+void BroadcomBCM2712SoundEngine::sleeps()
+{
+    _timer->cancelTimeout();
+    const bool isGoing = _channelIs != Channel::kStands;
+    if (isGoing) {
+        end();
+    }
+    Log("port %u: the machine sleeps, and the sound %s", _number, !isGoing ? "stood already" : _channelIs == Channel::kStands ? "has ended" : "cannot be ended");
+}
+
+void BroadcomBCM2712SoundEngine::wakes()
+{
+    Log("port %u: the machine is awake", _number);
+    _turnsLeftOut = _inVain = 0;
+    _timer->cancelTimeout();
+    _timer->setTimeoutMS(kLookMilliseconds);
 }
 
 void BroadcomBCM2712SoundEngine::free()
@@ -242,7 +325,7 @@ bool BroadcomBCM2712SoundEngine::play(uint32_t rate)
     return r == kIOReturnSuccess;
 }
 
-bool BroadcomBCM2712SoundEngine::isPortReady() { return _port->callPlatformFunction(Sound::kReady, false, nullptr, nullptr, nullptr, nullptr) == kIOReturnSuccess; }
+IOReturn BroadcomBCM2712SoundEngine::askPort() { return _port->callPlatformFunction(Sound::kReady, false, &_lightings, nullptr, nullptr, nullptr); }
 
 void BroadcomBCM2712SoundEngine::set(Channel channel)
 {
@@ -281,6 +364,8 @@ bool BroadcomBCM2712SoundEngine::begin()
         return false;
     }
     isPortReady() ? run() : set(Channel::kWaits);
+    _toldIn = _lightings;
+    _darkLooks = 0;
     return true;
 }
 
@@ -289,11 +374,12 @@ void BroadcomBCM2712SoundEngine::run()
     word(SoundDMA::kDebug) = SoundDMA::kReset;
     word(SoundDMA::kBlock) = static_cast<uint32_t>(_blocks->getPhysicalAddress() >> 5);
     const uint32_t now = word(SoundDMA::kCS);
-    if (_numbers[kStarts]++ == 0) {
+    if (_numbers[kBegins]++ == 0) {
         // Linux sets them; the data sheet has no name for them. What is there after the reset stays
         Log("port %u: the channel's bits 8 and 9 were %u before its first reset and are %u after it", _number, _found >> 8 & 3, now >> 8 & 3);
     }
     word(SoundDMA::kCS) = SoundDMA::control(now, _wire, SoundDMA::kActive);
+    _begunIn = _lightings;
     set(Channel::kRuns);
 }
 
@@ -344,21 +430,17 @@ bool BroadcomBCM2712SoundEngine::end()
     return true;
 }
 
-/// Whether the channel has to be stopped by whoever asks, once. `isLast`: also if the engine was never stopped
-bool BroadcomBCM2712SoundEngine::takeEnd(bool isLast)
-{
-    if (_lock == nullptr) {                                 // initHardware() has not come so far
-        return false;
-    }
-    IOSimpleLockLock(_lock);
-    const bool must = (_mustEnd && !_runs) || (isLast && (_mustEnd || _runs));
-    _mustEnd = _mustEnd && !must;
-    _runs = _runs && !isLast;
-    IOSimpleLockUnlock(_lock);
-    return must;
-}
-
 #pragma mark - The clock
+
+/// The frame that the channel reads next. A lost one may go as fast as another rate wants it: the time is right
+uint32_t BroadcomBCM2712SoundEngine::place() const
+{
+    if (_channelIs != Channel::kRuns) {
+        return Sound::SoundClock::kNowhere;
+    }
+    const uint32_t info = word(SoundDMA::kSourceInfo);
+    return SoundDMA::frame(_ring->getPhysicalAddress(), word(SoundDMA::kSource), info);
+}
 
 /// With the lock
 void BroadcomBCM2712SoundEngine::look()
@@ -368,13 +450,7 @@ void BroadcomBCM2712SoundEngine::look()
     }
     const bool stood = _clock.stands();
     const uint64_t last = _clock.last();
-    const uint64_t now = _clock.see([] { return mach_absolute_time(); }, [this] {
-        if (_channelIs != Channel::kRuns) {                 // a lost one may go as fast as another rate wants it: the time is right
-            return Sound::SoundClock::kNowhere;
-        }
-        const uint32_t info = word(SoundDMA::kSourceInfo);
-        return SoundDMA::frame(_ring->getPhysicalAddress(), word(SoundDMA::kSource), info);
-    });
+    const uint64_t now = _clock.see([] { return mach_absolute_time(); }, [this] { return place(); });
     _numbers[kAgain] += _clock.tries() - 1;
     if (!stood && _clock.stands()) {
         _stands[_numbers[kStood]++ % kStands] = { last, 0 };
@@ -413,10 +489,7 @@ void BroadcomBCM2712SoundEngine::tick()
     look();
     IOSimpleLockUnlock(_lock);
     if (!runs) {
-        if (takeEnd(false)) {
-            end();
-            tell();
-        }
+        rest();
         return;
     }
     if (_channelIs == Channel::kWaits && isPortReady() && fill()) {             // anew: what macOS has written meanwhile was for another place in the ring
@@ -431,7 +504,59 @@ void BroadcomBCM2712SoundEngine::tick()
     if (isTurn) {                                           // once a turn is enough
         mend();
     }
-    _timer->setTimeoutMS(kLookMilliseconds);                // also if it was stopped meanwhile: the next tick() ends it
+    _timer->setTimeoutMS(kLookMilliseconds);                // also if it was stopped meanwhile: the next tick() makes the ring silent
+}
+
+/// macOS plays nothing. What is left of its last sound goes out of the ring, before the channel comes round to it again; then silence goes to the port, from when it is lit until the machine sleeps or the driver goes.
+/// Nobody erases the ring meanwhile, and nobody writes to it: clipOutputSamples() does not while the engine stands, and who was in it when that was stopped is waited for
+void BroadcomBCM2712SoundEngine::rest()
+{
+    IOSimpleLockLock(_lock);
+    const bool isBusy = _mustHush && _writers != 0, must = _mustHush && !isBusy;
+    _mustHush = isBusy;
+    const uint64_t ended = _ended;
+    IOSimpleLockUnlock(_lock);
+    if (isBusy) {
+        _timer->setTimeoutMS(1);
+        return;
+    }
+    if (must) {
+        silence();
+        tell();
+    }
+    if (_channelIs == Channel::kLost) {                     // it plays silence, and nothing can be done for it
+        return;
+    }
+    if (_restMinutes != 0 && (mach_absolute_time() - ended) / _ticks >= _restMinutes * 60) {
+        if (_channelIs != Channel::kStands) {
+            end();                                          // until macOS plays again
+        }
+        return;
+    }
+    const uint64_t begins = _numbers[kBegins];
+    renew();
+    if (_channelIs == Channel::kWaits && isPortReady()) {     // ring and blocks are as begin() has left them
+        run();
+    } else if (_channelIs != Channel::kWaits || _lightings != _toldIn || ++_darkLooks >= kDarkLooks) {      // lit, and not ready: its begin has failed then
+        mend();
+    }
+    if (_numbers[kBegins] != begins) {
+        tell();
+    }
+    _timer->setTimeoutMS(kRestMilliseconds);
+}
+
+/// While nobody hears it. If the port was lit since the channel began, only its packets were sent again, and whether the rest of its sound is as it was nobody knows: so it is told the end, and mend() begins anew. A monitor
+/// that was just lit has to find the sound anew in any case. And a port that is somebody else's by now gets no more words from us
+void BroadcomBCM2712SoundEngine::renew()
+{
+    if (_channelIs != Channel::kRuns) {
+        return;
+    }
+    const IOReturn is = askPort();                          // kIOReturnBusy: the next time
+    if (is == kIOReturnNotReady || (is == kIOReturnSuccess && _lightings != _begunIn)) {
+        end();
+    }
 }
 
 /// After an error of the channel's: it stands, then the port is told the end, and then all begins anew. Also if the port did not take it the last time, and while the channel waits: the port's begin may have failed
@@ -460,21 +585,24 @@ void BroadcomBCM2712SoundEngine::mend()
 
 #pragma mark - What IOAudioFamily asks
 
-/// Begins also if the port or the channel does not: then the time runs as in the dark, nothing is heard, and mend() tries again from time to time. macOS stays with this device while it is there, so an error here would
-/// stop each program that wants to play, also after the port was left to somebody else for good
+/// Takes over the channel where it is in the ring, as a rule. It begins also if the port or the channel does not: then the time runs as in the dark, nothing is heard, and mend() tries again from time to time. macOS stays
+/// with this device while it is there, so an error here would stop each program that wants to play, also after the port was left to somebody else for good
 IOReturn BroadcomBCM2712SoundEngine::performAudioEngineStart()
 {
     _timer->cancelTimeout();
-    if (takeEnd(false)) {                                   // stopped a moment ago, and the timer has not come yet
-        end();
+    if (_channelIs == Channel::kRuns || _channelIs == Channel::kLost) {             // stopped a moment ago perhaps, and the timer has not come yet
+        silence();
     }
-    _turnsLeftOut = 0;
-    _inVain = begin() ? 0 : 1;
+    const uint64_t begins = _numbers[kBegins];
+    _turnsLeftOut = _inVain = 0;
+    renew();
+    mend();
+    const bool isNew = _numbers[kBegins] != begins;         // then its registers may have the place from before for a moment yet: it begins with the ring
     IOSimpleLockLock(_lock);
-    const uint64_t now = mach_absolute_time();
-    _clock.begin(now, _channelIs == Channel::kRuns ? 0 : Sound::SoundClock::kNowhere, _rate, _ticks);
+    const uint64_t now = _clock.beginAt([] { return mach_absolute_time(); }, [this, isNew] { return isNew ? 0 : place(); }, _rate, _ticks);
     _begun = now;
     _runs = true;
+    _numbers[kStarts]++;
     IOSimpleLockUnlock(_lock);
     AbsoluteTime at = now;
     takeTimeStamp(false, &at);
@@ -482,16 +610,16 @@ IOReturn BroadcomBCM2712SoundEngine::performAudioEngineStart()
     return kIOReturnSuccess;
 }
 
-/// The ordinary end of a sound comes on IOAudioFamily's own work loop, the one for erasing, without the device's gate (IOAudioEngine::timerFired, performFlush). There tick() may be on its way, and would begin the channel after
-/// the port was told the end; and the port may have to be waited for, for some hundred milliseconds if it is being lit. For so long IOAudioFamily says that the engine runs, and whoever starts meanwhile is told that it does and
-/// hears nothing. So here it is only noted, and tick() ends it within 40 ms, where all else is done with the channel. The timer is not touched here: each tick() that has found the engine running sets it again, and two threads
-/// that set one timer can lose it (wakeAtTime() counts without a lock). IOAudioFamily has erased the ring before, so what plays until then is silence
+/// The ordinary end of a sound comes on IOAudioFamily's own work loop, the one for erasing, without the device's gate (IOAudioEngine::timerFired, performFlush). There tick() may be on its way, and somebody may be writing to
+/// the ring yet. So here it is only noted, and tick() makes the ring silent within 40 ms, long before the channel comes round to what was played last, 320 ms. The timer is not touched here: each tick() that has found the
+/// engine running sets it again, and two threads that set one timer can lose it (wakeAtTime() counts without a lock)
 IOReturn BroadcomBCM2712SoundEngine::performAudioEngineStop()
 {
     IOSimpleLockLock(_lock);
     const bool ran = _runs;
     _runs = false;
-    _mustEnd = _mustEnd || ran;
+    _mustHush = _mustHush || ran;
+    _ended = mach_absolute_time();
     if (ran && _clock.stands()) {
         goesAgain(mach_absolute_time());
     }
@@ -499,14 +627,21 @@ IOReturn BroadcomBCM2712SoundEngine::performAudioEngineStop()
     return kIOReturnSuccess;
 }
 
-/// The engine stands meanwhile
+/// The engine stands meanwhile, and the channel does not: it ends with the old rate, and tick() begins it with the new one
 IOReturn BroadcomBCM2712SoundEngine::performFormatChange(IOAudioStream *, const IOAudioStreamFormat *, const IOAudioSampleRate *rate)
 {
     if (rate != nullptr) {
         if (!Sound::isStereoRate(*rate)) {
             return kIOReturnUnsupported;
         }
-        _rate = rate->whole;
+        if (rate->whole != _rate) {
+            _timer->cancelTimeout();
+            if (_channelIs != Channel::kStands) {
+                end();
+            }
+            _rate = rate->whole;
+            _timer->setTimeoutMS(kLookMilliseconds);
+        }
     }
     return kIOReturnSuccess;
 }
@@ -525,20 +660,25 @@ IOReturn BroadcomBCM2712SoundEngine::clipOutputSamples(const void *mix, void *, 
         return kIOReturnBadArgument;
     }
     IOSimpleLockLock(_lock);
-    const bool isLost = _channelIs == Channel::kLost;
-    const uint32_t place = _clock.place(first);
+    const bool isHeard = _runs && _channelIs != Channel::kLost;
+    const uint32_t place = _clock.place(first), wanted = _wanted;
+    uint32_t level = _level;
+    _level = Loudness::after(level, wanted, count);
+    _writers += isHeard;
     IOSimpleLockUnlock(_lock);
-    if (isLost) {                                           // it would play this round and round for good
+    if (!isHeard) {                                         // the channel would play this round and round
         return kIOReturnSuccess;
     }
     const auto *from = static_cast<const uint32_t *>(mix) + 2 * first;          // floats, looked at as words: a kext has no floating point of its own
     const Frames words(_rate, kBits);
     for (uint32_t i = 0, at = place; i < count; i++, at = at + 1 < Ring::kFrames ? at + 1 : 0) {
-        frames()[2 * at] = words.word(at, 0, Sound::sample16(from[2 * i]) * 256);
-        frames()[2 * at + 1] = words.word(at, 1, Sound::sample16(from[2 * i + 1]) * 256);
+        frames()[2 * at] = words.word(at, 0, Sound::sample16(from[2 * i], level) * 256);
+        frames()[2 * at + 1] = words.word(at, 1, Sound::sample16(from[2 * i + 1], level) * 256);
+        level = Loudness::nearer(level, wanted);
     }
     cleanFrames(place, count);
     IOSimpleLockLock(_lock);
+    _writers--;
     _numbers[kFrames] += count;
     _numbers[kLate] += (first + Ring::kFrames - _clock.frame()) % Ring::kFrames > Ring::kFrames / 2;
     IOSimpleLockUnlock(_lock);
@@ -560,10 +700,10 @@ IOReturn BroadcomBCM2712SoundEngine::eraseOutputSamples(const void *mix, void *,
     return kIOReturnSuccess;
 }
 
-/// Only at the begin and when it ends: nothing of this is worth a write while it plays
+/// Only when the channel begins while nobody plays, and when a sound ends: nothing of this is worth a write while it plays
 void BroadcomBCM2712SoundEngine::tell()
 {
-    static constexpr const char *names[kNumbers] = { "Sound Starts", "Sound Frames", "Sound Written Late", "Channel Stood", "Channel Errors", "Port Refused", "Place Read Again" };
+    static constexpr const char *names[kNumbers] = { "Sound Starts", "Sound Frames", "Sound Written Late", "Channel Stood", "Channel Errors", "Port Refused", "Place Read Again", "Channel Begins" };
     uint64_t numbers[kNumbers];
     Stand stands[kStands];
     IOSimpleLockLock(_lock);
