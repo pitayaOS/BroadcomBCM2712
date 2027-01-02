@@ -7,6 +7,7 @@
 //
 
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include "BroadcomBCM2712GPIO.hpp"
 
 #define super IOService
@@ -17,6 +18,9 @@ OSDefineMetaClassAndStructors(BroadcomBCM2712GPIO, IOService)
 using namespace WirelessPins;
 
 namespace {
+
+/// The kernel's name for what it calls at the end of the way into sleep, on a service that has a property of this name
+constexpr const char *kSleepAction = "IOPlatformSleepAction";
 
 constexpr const char *kPullNames[] = { "no pull", "pull down", "pull up", "pull 3" };
 
@@ -70,12 +74,23 @@ bool BroadcomBCM2712GPIO::start(IOService *provider)
     LOG("pins as on %s%s", _layout == Layout::c0 ? "C0 and C1" : "D0", hardware ? "" : ", no hardware");
     logRegisters();
     publish();
-    registerService();
+    if (hardware) {
+        __atomic_store_n(&_hasButton, true, __ATOMIC_RELEASE);      // the registry could be read since before start()
+        startWaking();
+    }
+    registerService();                              // last: it looks for kSleepAction
     return true;
+}
+
+void BroadcomBCM2712GPIO::stop(IOService *provider)
+{
+    stopWaking();
+    super::stop(provider);
 }
 
 void BroadcomBCM2712GPIO::free()
 {
+    stopWaking();
     if (_lock != nullptr) {
         IOLockFree(_lock);
     }
@@ -139,7 +154,55 @@ IOReturn BroadcomBCM2712GPIO::callPlatformFunction(const OSSymbol *name, bool wa
     if (name->isEqualTo("bcm2712-pin")) {
         return setPin(line, static_cast<const char *>(p2), static_cast<const char *>(p3));
     }
+    if (_wakes && name->isEqualTo(kSleepAction)) {
+        _wake.sleepBegins();
+        return kIOReturnSuccess;
+    }
     return super::callPlatformFunction(name, wait, p1, p2, p3, p4);
+}
+
+/// Here, and not in publish(): nothing tells us of a press. The registry holds none of its locks while it calls this.
+bool BroadcomBCM2712GPIO::serializeProperties(OSSerialize *serialize) const
+{
+    if (__atomic_load_n(&_hasButton, __ATOMIC_ACQUIRE)) {
+        const_cast<BroadcomBCM2712GPIO *>(this)->setProperty("Power Button", PowerButton::isPressed(buttonData()) ? "pressed" : "not pressed");
+    }
+    return super::serializeProperties(serialize);
+}
+
+/// The kernel keeps the name for its log. Our function's address goes in as the compiler makes it: the kernel calls it as a plain C function.
+IOReturn BroadcomBCM2712GPIO::setWakeCheck(bool on)
+{
+    IOService *platform = getPlatform();
+    return platform->callPlatformFunction("bcm2712-wake-check", false, reinterpret_cast<void *>(&wakeCheck), this,
+        reinterpret_cast<void *>(static_cast<uintptr_t>(on)), const_cast<char *>("power button"));
+}
+
+void BroadcomBCM2712GPIO::startWaking()
+{
+    const IOReturn result = setWakeCheck(true);
+    _wakes = result == kIOReturnSuccess;
+    if (_wakes) {
+        setProperty(kSleepAction, 1000, 32);        // a place among the other services' actions: any will do
+        LOG("the power button wakes the Pi from sleep");
+    } else if (result != kIOReturnUnsupported) {    // that is a kernel without sleep
+        LOG("the power button does not wake the Pi from sleep: %#x", result);
+    }
+}
+
+void BroadcomBCM2712GPIO::stopWaking()
+{
+    if (_wakes) {
+        setWakeCheck(false);
+        _wakes = false;
+    }
+}
+
+/// In sleep, every 30 ms, on the first core with interrupts off, while all else stands still: no lock, no log, no memory but our own.
+UInt32 BroadcomBCM2712GPIO::wakeCheck(void *target)
+{
+    auto *const self = static_cast<BroadcomBCM2712GPIO *>(target);
+    return self->_wake.look(self->buttonData()) ? 1 : 0;      // 1: a person
 }
 
 IOReturn BroadcomBCM2712GPIO::output(uint64_t line, uint64_t level)

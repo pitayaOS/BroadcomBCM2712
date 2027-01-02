@@ -11,7 +11,7 @@ macOS drivers for the BCM2712, the processor of the Raspberry Pi 5. They are IOK
 | [`BroadcomBCM2712HEVC`](Documents/BroadcomBCM2712HEVC.md), with [`BroadcomBCM2712IOMMU`](Documents/BroadcomBCM2712IOMMU.md) | The hardware decoder for HEVC (H.265) films. A preview |
 | [`BroadcomBCM2712Watchdog`](Documents/BroadcomBCM2712Watchdog.md) | The hardware watchdog, which macOS needs |
 | [`BroadcomBCM2712SDHCI`](Documents/BroadcomBCM2712SDHCI.md) | The SD card slot, for cards beside a macOS on an NVMe drive. A preview |
-| [`BroadcomBCM2712GPIO`](Documents/BroadcomBCM2712GPIO.md) | The pins and power lines of the Wi-Fi and Bluetooth chip |
+| [`BroadcomBCM2712GPIO`](Documents/BroadcomBCM2712GPIO.md) | The pins and power lines of the Wi-Fi and Bluetooth chip, and the power button in sleep |
 | [`BroadcomBCM2712UART`](Documents/BroadcomBCM2712UART.md) | The serial port to the Bluetooth chip |
 | [`BroadcomBCM2712Mailbox`](Documents/BroadcomBCM2712Mailbox.md) | Temperature, throttling, clocks, voltages and the bootloader's settings, for apps |
 | [`BroadcomBCM2712Clocks`](Documents/BroadcomBCM2712Clocks.md) | The processor at its full clock |
