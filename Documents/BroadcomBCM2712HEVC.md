@@ -28,11 +28,11 @@ A film of 1920 x 1080 with 30 pictures a second takes about half of the processo
 
 ## What does not work today
 
-- **macOS 26.5 (25F71) and 26.7.5 (25G450),** and 27.3.1 (26C91) as an experiment: on a D0 chip the decoder begins, and the small picture that is built into the helper comes out right. Films are not tried there, nor is a C1. Any other version may talk to the driver in another way, see "What you need".
+- **macOS 26.5 (25F71) and 26.7.5 (25G450),** and 27.3.1 (26C91) as an experiment: on a D0 chip the decoder begins, and the small picture that is built into the helper comes out right. On 27.3.1 QuickTime Player plays a film of 3840 x 2160 at 30 pictures a second with the decoder; on 26.7.5 films are not tried, and a C1 on neither. Any other version may talk to the driver in another way, see "What you need".
 - **At 3840 x 2160 not every picture may reach the screen.** The decoder makes them in time, but some can be lost behind the player, on the way to the screen.
 - **A C0 chip** is not tried. The driver treats it like a C1. Boards with a C1 or a D0 work; [BroadcomBCM2712GPIO](BroadcomBCM2712GPIO.md) says how to tell them apart.
-- **Sleep** is not supported yet: neither this kext nor BroadcomBCM2712IOMMU does anything for it.
-- **Browsers, the TV app and other players** are experimental. On macOS 27.3.1 Safari decodes films with the processor, as its rules there allow it such a decoder only in a virtual machine. Films with copy protection are not supported.
+- **Sleep** is experimental. On a D0 with macOS 27.3.1 a film that plays in QuickTime Player when the Pi falls asleep stands still after the wake, and the Play button starts it again. A film that is opened after the wake plays as before. Hibernation is not supported: the decoder loses its settings, and neither this kext nor BroadcomBCM2712IOMMU makes them again.
+- **Browsers, the TV app and other players** are experimental. On macOS 27.3.1 Safari decodes films with the processor, as its rules there allow it such a decoder only in a virtual machine: smooth up to 2560 x 1440 at 30 pictures a second, while at 3840 x 2160 most pictures are missing. QuickTime Player uses the decoder. Films with copy protection are not supported.
 - **If a frame ends with an error amid a film,** the program hears "bad data" or "malfunction" in place of a wrong picture. Whether it then goes on, stops or shows a message is its own affair.
 
 ## When macOS decodes by itself

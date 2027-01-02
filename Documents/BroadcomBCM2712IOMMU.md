@@ -15,7 +15,7 @@ It exists for [BroadcomBCM2712HEVC](BroadcomBCM2712HEVC.md). By itself it is of 
 ## What does not work today
 
 - **A C0 chip** is not tried. The driver treats it like a C1. On every chip it goes on only if the block's first two answers are the known ones.
-- **Sleep** is not supported yet: the driver does nothing for it.
+- **Sleep** is experimental: the Pi keeps its power, so the block keeps its tables, and the decoder goes on with them after the wake. Tried on a D0 with macOS 27.3.1. Hibernation is not supported, as the tables are lost there.
 - **Whether the block stops an access** to an address that nobody mapped is not known.
 
 ## When the block is touched
